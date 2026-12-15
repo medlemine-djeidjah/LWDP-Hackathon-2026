@@ -40,7 +40,8 @@ LWDP/
 ├── benchmark_models.py             # Phase 1: 13-model + ensemble Spatial-Temporal CV benchmark (pure INRAE)
 ├── benchmark_v2.py                 # Phase 2: Resumable SIM2 + spatially-regularized 48h/72h DL + L2 stack CV
 ├── benchmark_pretrain.py           # Phase 3: 94-dept Météo-France calibrated-ODE pre-training -> INRAE fine-tuning CV
-├── generate_submission.py          # End-to-end full training, official check(), and Kaggle submission.csv generation
+├── generate_submission.py          # End-to-end full training (latest v3+), check(), and submission.csv generation
+├── reproduce_v1.py                 # Standalone exact reproduction of v1 (2.51597 LB, pure INRAE, no external data)
 ├── download_external_data.py       # Downloads all 14 Météo-France SIM2/SAFRAN files into external_data/sim2/
 ├── download_mf94.py                # Parallel downloader for all 188 Météo-France BASE/HOR files (94 depts)
 ├── LWDP_Experiments.ipynb          # Companion experimentation & analysis notebook
@@ -113,8 +114,29 @@ python benchmark_v2.py
 python benchmark_pretrain.py
 ```
 
-### C. Train Full Model & Generate Verified Kaggle `submission.csv`
-Trains `team_model/model.py::Model` on 100% of training data (`2015–2023, 2025`), predicts on all 53 test-folder stations, verifies via official `code_kit/run.py::check()`, and writes the verified 9,898-row `submission.csv`:
+### C. Reproduce **v1 Only** (`2.51597` Best Kaggle LB — Pure INRAE, Zero External Data!)
+If you want to reproduce **just our best-scoring v1 submission (`2.51597` Public LB)** without downloading SIM2 or Météo-France `BASE/HOR`, run the dedicated standalone script:
+
+```bash
+# Requires ONLY data/ extracted from hackathon-2-ia-2026.zip (zero external downloads!)
+python reproduce_v1.py
+```
+
+This runs the exact v1 configuration (`c = 1.0` equal climate balancing, Phase 1 41-channel hourly/daily physics, 45% GBDTs / 55% 48h `ConvBiGRU` + `DilatedTCNAttn` at 22 epochs, 50/50 Mean+WMed+Snap), validates via `code_kit/run.py::check()`, and writes `submission_v1.csv` (**~12–15 min** on RTX 4070 / **~18–22 min** on Tesla T4).
+
+You can also run the current `team_model/` kit in pure-INRAE mode (no external data) via the official runner:
+
+```bash
+python data/code_kit/run.py \
+  --team team_model \
+  --train data/train \
+  --test data/test \
+  --params '{"use_sim2_reanalysis": false, "use_meteofrance_pretrain": false}' \
+  --out predictions_pure_inrae.csv
+```
+
+### D. Train Latest Full Model (`generate_submission.py`) & Generate `submission.csv`
+Trains the latest `team_model/model.py::Model` on 100% of training data (`2015–2023, 2025`) with external datasets, predicts on all 53 test-folder stations, verifies via official `code_kit/run.py::check()`, and writes the verified 9,898-row `submission.csv`:
 
 ```bash
 python generate_submission.py
