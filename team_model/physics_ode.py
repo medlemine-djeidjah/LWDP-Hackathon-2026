@@ -20,18 +20,19 @@ ODE_DRIVER_COLS: List[str] = [
 ]
 
 
-def extract_i5_ode_drivers(seq_48: np.ndarray, seq_channels: List[str]) -> np.ndarray:
-    """Extract (N, 48, 8) physical ODE drivers from sequence tensor by channel name."""
+def extract_i5_ode_drivers(seq_x: np.ndarray, seq_channels: List[str]) -> np.ndarray:
+    """Extract (N, T, 8) physical ODE drivers from sequence tensor by channel name (T=48 or 72)."""
     ch_map = {c: i for i, c in enumerate(seq_channels)}
     u_key = "u_cal" if "u_cal" in ch_map else "u"
     le_key = "le_pm" if "le_pm" in ch_map else "pm_dry"
     cols = ["rr", "dpd_grass", "dpd_air", "ws", u_key, "pm_dry", le_key, "t"]
-    out = np.zeros((seq_48.shape[0], 48, 8), dtype=np.float32)
+    t_len = seq_x.shape[1]
+    out = np.zeros((seq_x.shape[0], t_len, 8), dtype=np.float32)
     defaults = [0.0, 2.0, 2.0, 1.5, 75.0, 0.1, 0.0, 10.0]
     for j, (cname, dval) in enumerate(zip(cols, defaults)):
         idx = ch_map.get(cname)
         if idx is not None:
-            out[:, :, j] = np.nan_to_num(seq_48[:, :48, idx], nan=dval)
+            out[:, :, j] = np.nan_to_num(seq_x[:, :, idx], nan=dval)
         else:
             out[:, :, j] = dval
     out[:, :, 0] = np.clip(out[:, :, 0], 0.0, 3.0)
@@ -62,7 +63,7 @@ class CalibratedI5CanopyODE(nn.Module):
         self.w_scale = nn.Parameter(torch.full((n_regimes,), 8.5))
         self.w_bias = nn.Parameter(torch.full((n_regimes,), -1.2))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, return_all_steps: bool = False) -> torch.Tensor:
         # x: (B, 48, 8) -> [rr, dpd_grass, dpd_air, ws, u_cal, pm_dry, le_pm, t]
         rr = x[:, :, 0:1]
         dpdg = x[:, :, 1:2]
@@ -95,11 +96,11 @@ class CalibratedI5CanopyODE(nn.Module):
 
         W = torch.zeros(x.size(0), self.n_regimes, device=x.device, dtype=x.dtype)
         outs = []
-        for s in range(48):
+        for s in range(x.size(1)):
             W = torch.clamp(W + delta[:, s, :], 0.0, 1.0)
-            if s >= 24:
+            if return_all_steps or (24 <= s < 48):
                 outs.append(torch.sigmoid(wsc * W + self.w_bias))
-        return torch.stack(outs, dim=1)  # (B, 24, 3)
+        return torch.stack(outs, dim=1)  # (B, 24, 3) or (B, T, 3)
 
 
 def fit_inrae_i5_ode(
@@ -166,29 +167,41 @@ def fit_inrae_i5_ode(
 
 def predict_inrae_i5_ode(
     ode: CalibratedI5CanopyODE,
-    seq_48: np.ndarray,
+    seq_x: np.ndarray,
     seq_channels: List[str],
     batch_size: int = 4096,
     device: Optional[str] = None,
+    return_seq_trajectories: bool = False,
 ) -> Dict[str, np.ndarray]:
-    """Run fitted 14-param i5 ODE and return compact daily summary features + hourly q50."""
+    """Run fitted 14-param i5 ODE and return compact daily summary features + hourly trajectories."""
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-    drv = extract_i5_ode_drivers(seq_48, seq_channels)
+    drv = extract_i5_ode_drivers(seq_x, seq_channels)
     ode = ode.to(dev)
     ode.eval()
     outs = []
     with torch.no_grad():
         for st in range(0, len(drv), batch_size):
             bx = torch.from_numpy(drv[st : st + batch_size]).to(dev, non_blocking=True)
-            outs.append(ode(bx).cpu().numpy().astype(np.float32))
+            outs.append(ode(bx, return_all_steps=return_seq_trajectories).cpu().numpy().astype(np.float32))
     ode.cpu()
     if dev.type == "cuda":
         torch.cuda.empty_cache()
-    hp = np.concatenate(outs, axis=0)  # (N, 24, 3) -> [q50, q70, q30]
+    hp_all = np.concatenate(outs, axis=0)  # (N, T, 3) if return_seq_trajectories else (N, 24, 3)
+    hp = hp_all[:, 24:48, :] if return_seq_trajectories else hp_all[:, :24, :]
     q50 = hp[:, :, 0]
     q70 = hp[:, :, 1]
     q30 = hp[:, :, 2]
-    return {
+
+    # Calibrated ODE morning dry-out hour & evening onset hour + EOD carryover
+    hrs = np.arange(1, 25, dtype=np.float32)[None, :]
+    dry_m = (hrs >= 5) & (hrs <= 17) & (q50 < 0.35)
+    burn_hr = np.where(dry_m, hrs, 25.0).min(axis=1)
+    burn_hr = np.where(burn_hr > 24.0, 18.0, burn_hr).astype(np.float32)
+
+    on_m = (hrs >= 15) & (q50 >= 0.45)
+    on_hr = np.where(on_m, hrs, 25.0).min(axis=1).astype(np.float32)
+
+    res = {
         "cal_ode_q50_sum": q50.sum(axis=1).astype(np.float32),
         "cal_ode_q70_sum": q70.sum(axis=1).astype(np.float32),
         "cal_ode_q30_sum": q30.sum(axis=1).astype(np.float32),
@@ -198,6 +211,15 @@ def predict_inrae_i5_ode(
         "cal_ode_q50_aft": q50[:, 12:18].sum(axis=1).astype(np.float32),
         "cal_ode_q50_eve": q50[:, 18:24].sum(axis=1).astype(np.float32),
         "cal_ode_q50_max": q50.max(axis=1).astype(np.float32),
+        "cal_ode_q50_min": q50.min(axis=1).astype(np.float32),
         "cal_ode_q50_gt05": (q50 >= 0.5).sum(axis=1).astype(np.float32),
+        "cal_ode_burnoff_hr": burn_hr,
+        "cal_ode_onset_hr": on_hr,
+        "cal_ode_eod": q50[:, 22:24].mean(axis=1).astype(np.float32),
         "hourly_q50": q50.astype(np.float32),
+        "hourly_q70": q70.astype(np.float32),
+        "hourly_q30": q30.astype(np.float32),
     }
+    if return_seq_trajectories:
+        res["seq_ode"] = hp_all.astype(np.float32)  # (N, T, 3) -> [q50, q70, q30]
+    return res

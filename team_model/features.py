@@ -1002,6 +1002,55 @@ def build_sequences_for_station(
     return seq_x, seq_y_h
 
 
+def apply_per_year_rh_calibration(
+    hr_raw: pd.DataFrame,
+    dy_raw: pd.DataFrame,
+    alpha: float = 0.45,
+    ref_q95: float = 99.5,
+    prior_n: float = 30.0,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Strictly unsupervised damped per-(station, year) multiplicative RH drift calibration.
+
+    Corrects the 2023-2026 INRAE network-wide capacitive hygrometer gain drift using ONLY
+    heavy rainy nighttime hours (`rr >= 0.5 & rg <= 2.0`) per (station_id, year) with
+    empirical-Bayes shrinkage toward `ref_q95=99.5`. Uses ZERO target labels and ZERO external
+    data, leaves raw sub-hourly `u8`/`u9` counters untouched, and scales continuous RH cleanly.
+    """
+    if alpha <= 0.0 or hr_raw is None or len(hr_raw) == 0 or "u" not in hr_raw.columns:
+        return hr_raw, dy_raw
+    hr = hr_raw.copy()
+    dy = dy_raw.copy()
+    yr_h = hr["date_j"].astype(str).str[:4].astype(int).values
+    yr_d = dy["date_j"].astype(str).str[:4].astype(int).values
+
+    rr = hr["rr"].fillna(0.0).values if "rr" in hr.columns else np.zeros(len(hr))
+    rg = hr["rg"].fillna(0.0).values if "rg" in hr.columns else np.zeros(len(hr))
+    u = hr["u"].values.astype(np.float64)
+    rn = (rr >= 0.5) & (rg <= 2.0) & np.isfinite(u)
+
+    scale_by_yr: Dict[int, float] = {}
+    for y in np.unique(yr_h):
+        m = rn & (yr_h == y)
+        n_m = int(m.sum())
+        if n_m >= 10:
+            q95 = float(np.clip(np.quantile(u[m], 0.95), 92.0, 100.0))
+            q95_s = (n_m * q95 + prior_n * ref_q95) / (n_m + prior_n)
+            raw_sc = ref_q95 / q95_s
+            damped_sc = 1.0 + alpha * (raw_sc - 1.0)
+            scale_by_yr[int(y)] = float(np.clip(damped_sc, 0.995, 1.035))
+        else:
+            scale_by_yr[int(y)] = 1.0
+
+    sc_h = np.array([scale_by_yr.get(int(y), 1.0) for y in yr_h], dtype=np.float64)
+    hr["u"] = np.where(np.isfinite(u), np.clip(u * sc_h, 1.0, 100.0), np.nan).astype(np.float32)
+
+    sc_d = np.array([scale_by_yr.get(int(y), 1.0) for y in yr_d], dtype=np.float64)
+    for col in ["um", "ux", "un"]:
+        if col in dy.columns:
+            dy[col] = np.clip(dy[col].values * sc_d, 1.0, 100.0).astype(np.float32)
+    return hr, dy
+
+
 def load_dataset(
     folder: str,
     use_physics: bool = True,
@@ -1011,6 +1060,7 @@ def load_dataset(
     external_dir: Optional[str] = None,
     use_external_data: bool = False,
     seq_window: int = 72,
+    rh_cal_alpha: float = 0.0,
 ) -> Dict[str, object]:
     """Load daily + hourly files from `folder` (train_dir or test_dir), optionally enrich
     with raw Météo-France SIM2/SAFRAN external data, and engineer all tabular + sequence features.
@@ -1043,6 +1093,8 @@ def load_dataset(
         if os.path.exists(hpath):
             hr_raw = pd.read_csv(hpath, dtype={"station_id": str})
             hr_raw["station_id"] = hr_raw["station_id"].astype(str)
+            if use_physics and rh_cal_alpha > 0.0:
+                hr_raw, dy_st = apply_per_year_rh_calibration(hr_raw, dy_st, alpha=rh_cal_alpha)
             hr_st = clean_and_enrich_station_hourly(hr_raw, altitude=alt, latitude=lat, use_physics=use_physics)
         else:
             hr_st = None

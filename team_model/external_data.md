@@ -1,11 +1,12 @@
 # External Data Sources — INRAE Leaf Wetness Duration Hackathon 2026
 
-All external data used by `team_model/model.py` comes from two official, public, no-API-key Météo-France archives.
-Each external source is controlled by its own dedicated boolean constructor parameter (`True` by default) and degrades gracefully when `external_dir` is `None` or partially covers test years.
+The current v4 `team_model/model.py` uses **one** official, public, no-API-key Météo-France reanalysis archive (`SIM2 / SAFRAN`, 14 files, ~1.6 GB), controlled by its dedicated boolean constructor parameter `use_sim2_reanalysis=True`. It degrades gracefully when `external_dir` is `None` or partially covers test years.
+
+*(Source 2 below — Météo-France `BASE/HOR` — was evaluated in our Phase 3 pre-training benchmark `benchmark_pretrain.py` and is retained for full reproducibility, though not required by v4 `team_model/model.py`.)*
 
 ---
 
-## Source 1: Météo-France SIM2 / SAFRAN Daily Reanalysis (8×8 km Mainland France)
+## Source 1 (Active in v4 `team_model/model.py`): Météo-France SIM2 / SAFRAN Daily Reanalysis (8×8 km Mainland France)
 
 - **Boolean constructor flag**: `use_sim2_reanalysis=True` (`--params '{"use_sim2_reanalysis": false}'`)
 - **Dataset page**: https://www.data.gouv.fr/datasets/donnees-changement-climatique-sim-quotidienne
@@ -32,9 +33,9 @@ Each external source is controlled by its own dedicated boolean constructor para
 
 ---
 
-## Source 2: Météo-France Hourly Basic Climatological Data (`BASE/HOR`, 94 Mainland Departments)
+## Source 2 (Phase 3 Pre-Training Benchmark Only — Not Required by v4): Météo-France Hourly Basic Climatological Data (`BASE/HOR`, 94 Mainland Departments)
 
-- **Boolean constructor flag**: `use_meteofrance_pretrain=True` (`--params '{"use_meteofrance_pretrain": false}'`)
+- **Benchmark script**: `benchmark_pretrain.py` (`team_model/meteofrance_pretrain.py`)
 - **Dataset page**: https://www.data.gouv.fr/datasets/donnees-climatologiques-de-base-horaires
 - **Version / Download date**: Météo-France `BASE/HOR` `previous-2020-2024` & `latest-2025-2026` archives (downloaded `2026-12-15`)
 - **Strict meteorological whitelist (NO leaf wetness read)**: Only `['NUM_POSTE', 'LAT', 'LON', 'ALTI', 'AAAAMMJJHH', 'T', 'U', 'RR1', 'GLO', 'FF']` are parsed via pandas `usecols`. No humidity-duration / leaf-wetness column (`DHUMEC`) is ever read or used.

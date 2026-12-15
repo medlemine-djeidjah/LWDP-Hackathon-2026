@@ -1,17 +1,20 @@
-"""PyTorch GPU sequence models (v2) for INRAE Leaf Wetness Duration Prediction.
+"""PyTorch GPU sequence models (v4) for INRAE Leaf Wetness Duration Prediction.
 
 Supports flexible sequence lengths T (e.g. T=48 [day t-1, day t] or T=72 centered
 [day t-1, day t, day t+1], automatically extracting target day t = slice [24:48]).
 
-Three distinct hourly-to-daily sequence architectures fused with static daily + SIM2 context:
+Four distinct hourly-to-daily sequence architectures fused with static daily context:
   1. ConvBiGRUNet: Multi-scale 1D-CNN stem + 2-layer Bidirectional GRU + FiLM static fusion.
   2. DilatedTCNAttnNet: Multi-scale Dilated ResTCN + Multi-Head Temporal Self-Attention + FiLM.
-  3. PhysWetnessUNet: Differentiable 16-surface Physical Canopy Water-Balance Cell (Neural ODE
-     enforcing W_t = clamp(W_{t-1} + gain(x_t) - evap(x_t), 0, 1)) + Multi-Scale 1D ResUNet + FiLM.
+  3. SEConvBiLSTMNet (v4): Squeeze-and-Excitation Multi-Scale 1D-CNN + 2-layer BiLSTM
+     (explicit cell state tracking canopy wetness accumulation) + FiLM static fusion.
+  4. PhysWetnessUNet: Differentiable 16-surface Physical Canopy Water-Balance Cell + 1D ResUNet.
 
-All models predict hourly leaf wetness h_hat in [0, 1] for hours 1..24 of day t,
-integrate dh_hat = sum_{t=1..24} h_hat_t, and train end-to-end with Joint Daily-L1 + Hourly-BCE Loss,
-light Gaussian sensor-jitter augmentation, CosineAnnealingLR, and Tail-4 weight averaging.
+v4 Head Upgrade (`use_tap_head=True`):
+  - Temporal Attention Pooling Daily-L1 Residual Head decouples the daily L1 conditional median
+    from the hourly BCE conditional mean (`dh_pred = clamp(sum(h_prob) + zero_init_delta, 0, 24)`).
+  - Optional joint boundary probability heads (`P(dh==0)`, `P(dh>=23.8)`) for Bayes-optimal L1
+    hurdle calibration without altering the default `(dh_pred, h_prob)` return signature.
 """
 from typing import Optional, Tuple
 
@@ -49,6 +52,87 @@ class MultiScaleConvStem(nn.Module):
         return self.drop(self.norm(h))
 
 
+class TemporalAttentionDailyHead(nn.Module):
+    """Temporal Attention Pooling Daily-L1 Residual + Boundary Hurdle Head (v4).
+
+    Decouples the daily L1 conditional median (`dh_pred`) from the hourly BCE conditional
+    mean (`h_prob.sum(-1)`). Zero-initialized on the final residual layer so training starts
+    strictly at the physical integral `sum(h_prob)` and learns the exact skew/median correction.
+    Also outputs calibrated boundary logits for `P(dh == 0)` and `P(dh >= 23.8)`.
+    """
+
+    def __init__(self, day_dim: int, static_dim: int, hidden: int = 128, dropout: float = 0.2):
+        super().__init__()
+        self.attn_score = nn.Sequential(
+            nn.Linear(day_dim + 1, hidden // 2),
+            nn.Tanh(),
+            nn.Linear(hidden // 2, 2),  # 2 attention heads (e.g. onset/burnoff vs peak wetness)
+        )
+        in_dim = 2 * day_dim + static_dim + 4  # 2 attn pools + static + 4 h_prob summary stats
+        self.shared = nn.Sequential(
+            nn.Linear(in_dim, hidden),
+            nn.LayerNorm(hidden),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden, hidden // 2),
+            nn.LayerNorm(hidden // 2),
+            nn.GELU(),
+        )
+        self.res_out = nn.Linear(hidden // 2, 1)
+        nn.init.zeros_(self.res_out.weight)
+        nn.init.zeros_(self.res_out.bias)
+
+        self.b0_out = nn.Linear(hidden // 2, 1)    # logit P(dh == 0)
+        self.b24_out = nn.Linear(hidden // 2, 1)   # logit P(dh >= 23.8)
+        nn.init.constant_(self.b0_out.bias, -1.5)
+        nn.init.constant_(self.b24_out.bias, -3.0)
+
+    def forward(
+        self, day_h: torch.Tensor, st: torch.Tensor, h_prob: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        dh_base = h_prob.sum(dim=-1)  # (B,)
+        h_in = torch.cat([day_h, h_prob.unsqueeze(-1)], dim=-1)  # (B, 24, D+1)
+        attn_w = torch.softmax(self.attn_score(h_in), dim=1)     # (B, 24, 2)
+        p1 = (day_h * attn_w[:, :, 0:1]).sum(dim=1)              # (B, D)
+        p2 = (day_h * attn_w[:, :, 1:2]).sum(dim=1)              # (B, D)
+
+        stats = torch.stack(
+            [
+                dh_base / 24.0,
+                (h_prob > 0.5).float().mean(dim=-1),
+                h_prob.max(dim=-1).values,
+                h_prob.min(dim=-1).values,
+            ],
+            dim=-1,
+        )  # (B, 4)
+        feat = self.shared(torch.cat([p1, p2, st, stats], dim=-1))
+        delta = 4.0 * torch.tanh(self.res_out(feat).squeeze(-1))
+        dh_pred = torch.clamp(dh_base + delta, 0.0, 24.0)
+        logit_0 = self.b0_out(feat).squeeze(-1)
+        logit_24 = self.b24_out(feat).squeeze(-1)
+        return dh_pred, logit_0, logit_24
+
+
+class SEConvStem(nn.Module):
+    """Squeeze-and-Excitation Multi-Scale 1D-CNN Stem that dynamically re-weights weather channels."""
+
+    def __init__(self, in_ch: int, hidden: int, dropout: float = 0.15):
+        super().__init__()
+        self.base = MultiScaleConvStem(in_ch, hidden, dropout=dropout)
+        se_mid = max(16, hidden // 4)
+        self.se = nn.Sequential(
+            nn.Linear(hidden, se_mid),
+            nn.GELU(),
+            nn.Linear(se_mid, hidden),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.base(x)  # (B, T, H)
+        gate = self.se(h.mean(dim=1)).unsqueeze(1)  # (B, 1, H)
+        return h * (0.5 + gate)
+
+
 class ConvBiGRUNet(nn.Module):
     """Multi-Scale 1D-CNN + 2-Layer BiGRU + FiLM Static Context -> Hourly & Daily LWD."""
 
@@ -59,9 +143,11 @@ class ConvBiGRUNet(nn.Module):
         seq_len: int = 72,
         hidden: int = 144,
         dropout: float = 0.18,
+        use_tap_head: bool = False,
     ):
         super().__init__()
         self.seq_len = seq_len
+        self.use_tap_head = use_tap_head
         self.stem = MultiScaleConvStem(seq_dim, hidden, dropout=dropout * 0.7)
         self.gru = nn.GRU(
             input_size=hidden,
@@ -88,6 +174,8 @@ class ConvBiGRUNet(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(hidden, 1),
         )
+        self.tap_head = TemporalAttentionDailyHead(2 * hidden, hidden, hidden=hidden, dropout=dropout) if use_tap_head else None
+        self.last_boundary_logits: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
 
     def forward(self, seq_x: torch.Tensor, static_x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         h = self.stem(seq_x)             # (B, T, H)
@@ -101,7 +189,78 @@ class ConvBiGRUNet(nn.Module):
         st_exp = st.unsqueeze(1).expand(-1, 24, -1)
         fused = torch.cat([day_h, st_exp], dim=-1)
         h_prob = torch.sigmoid(self.head(fused)).squeeze(-1)
-        dh_pred = h_prob.sum(dim=-1)
+        if self.tap_head is not None:
+            dh_pred, l0, l24 = self.tap_head(day_h, st, h_prob)
+            self.last_boundary_logits = (l0, l24)
+        else:
+            dh_pred = h_prob.sum(dim=-1)
+            self.last_boundary_logits = None
+        return dh_pred, h_prob
+
+
+class SEConvBiLSTMNet(nn.Module):
+    """Squeeze-and-Excitation Multi-Scale 1D-CNN + 2-Layer BiLSTM + FiLM -> Hourly & Daily LWD."""
+
+    def __init__(
+        self,
+        seq_dim: int,
+        static_dim: int,
+        seq_len: int = 72,
+        hidden: int = 128,
+        dropout: float = 0.22,
+        use_tap_head: bool = True,
+    ):
+        super().__init__()
+        self.seq_len = seq_len
+        self.use_tap_head = use_tap_head
+        self.stem = SEConvStem(seq_dim, hidden, dropout=dropout * 0.7)
+        self.lstm = nn.LSTM(
+            input_size=hidden,
+            hidden_size=hidden,
+            num_layers=2,
+            batch_first=True,
+            bidirectional=True,
+            dropout=dropout,
+        )
+        self.day_norm = nn.LayerNorm(2 * hidden)
+        self.static_net = nn.Sequential(
+            nn.Linear(static_dim, hidden),
+            nn.LayerNorm(hidden),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden, hidden),
+            nn.LayerNorm(hidden),
+            nn.GELU(),
+        )
+        self.film = nn.Linear(hidden, 4 * hidden)
+        self.head = nn.Sequential(
+            nn.Linear(2 * hidden + hidden, hidden),
+            nn.LayerNorm(hidden),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden, 1),
+        )
+        self.tap_head = TemporalAttentionDailyHead(2 * hidden, hidden, hidden=hidden, dropout=dropout) if use_tap_head else None
+        self.last_boundary_logits: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
+
+    def forward(self, seq_x: torch.Tensor, static_x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        h = self.stem(seq_x)             # (B, T, H)
+        lstm_out, _ = self.lstm(h)       # (B, T, 2H)
+        day_h = self.day_norm(lstm_out[:, 24:48, :])
+
+        st = self.static_net(static_x)
+        gamma, beta = self.film(st).chunk(2, dim=-1)
+        day_h = day_h * (1.0 + 0.25 * torch.tanh(gamma).unsqueeze(1)) + 0.25 * beta.unsqueeze(1)
+
+        st_exp = st.unsqueeze(1).expand(-1, 24, -1)
+        fused = torch.cat([day_h, st_exp], dim=-1)
+        h_prob = torch.sigmoid(self.head(fused)).squeeze(-1)
+        if self.tap_head is not None:
+            dh_pred, l0, l24 = self.tap_head(day_h, st, h_prob)
+            self.last_boundary_logits = (l0, l24)
+        else:
+            dh_pred = h_prob.sum(dim=-1)
+            self.last_boundary_logits = None
         return dh_pred, h_prob
 
 
@@ -133,9 +292,11 @@ class DilatedTCNAttnNet(nn.Module):
         seq_len: int = 72,
         hidden: int = 144,
         dropout: float = 0.18,
+        use_tap_head: bool = False,
     ):
         super().__init__()
         self.seq_len = seq_len
+        self.use_tap_head = use_tap_head
         self.in_proj = nn.Sequential(
             nn.Linear(seq_dim, hidden),
             nn.LayerNorm(hidden),
@@ -171,6 +332,8 @@ class DilatedTCNAttnNet(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(hidden, 1),
         )
+        self.tap_head = TemporalAttentionDailyHead(hidden, hidden, hidden=hidden, dropout=dropout) if use_tap_head else None
+        self.last_boundary_logits: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
 
     def forward(self, seq_x: torch.Tensor, static_x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         h = self.in_proj(seq_x) + self.pos_emb[:, : seq_x.size(1), :]
@@ -183,7 +346,12 @@ class DilatedTCNAttnNet(nn.Module):
         day_h = day_h * (1.0 + 0.25 * torch.tanh(gamma).unsqueeze(1)) + 0.25 * beta.unsqueeze(1)
         st_exp = st.unsqueeze(1).expand(-1, 24, -1)
         h_prob = torch.sigmoid(self.head(torch.cat([day_h, st_exp], dim=-1))).squeeze(-1)
-        dh_pred = h_prob.sum(dim=-1)
+        if self.tap_head is not None:
+            dh_pred, l0, l24 = self.tap_head(day_h, st, h_prob)
+            self.last_boundary_logits = (l0, l24)
+        else:
+            dh_pred = h_prob.sum(dim=-1)
+            self.last_boundary_logits = None
         return dh_pred, h_prob
 
 
@@ -369,10 +537,12 @@ def train_sequence_model(
     dropout: float = 0.18,
     hourly_loss_weight: float = 0.35,
     noise_std: float = 0.025,
+    use_tap_head: bool = False,
+    boundary_loss_weight: float = 0.12,
     seed: int = 42,
     device: Optional[str] = None,
 ) -> Tuple[nn.Module, SequenceStandardizer, dict]:
-    """Train ConvBiGRUNet, DilatedTCNAttnNet, or PhysWetnessUNet with Joint Daily-L1 + Hourly-BCE Loss."""
+    """Train ConvBiGRUNet, DilatedTCNAttnNet, SEConvBiLSTMNet, or PhysWetnessUNet with Joint Daily-L1 + Hourly-BCE Loss."""
     set_seed(seed)
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
@@ -421,9 +591,11 @@ def train_sequence_model(
 
     seq_len = int(seq_tr.shape[1])
     if arch == "conv_bigru":
-        model = ConvBiGRUNet(seq_tr.shape[-1], st_tr.shape[-1], seq_len=seq_len, hidden=hidden, dropout=dropout).to(dev)
+        model = ConvBiGRUNet(seq_tr.shape[-1], st_tr.shape[-1], seq_len=seq_len, hidden=hidden, dropout=dropout, use_tap_head=use_tap_head).to(dev)
     elif arch == "tcn_attn":
-        model = DilatedTCNAttnNet(seq_tr.shape[-1], st_tr.shape[-1], seq_len=seq_len, hidden=hidden, dropout=dropout).to(dev)
+        model = DilatedTCNAttnNet(seq_tr.shape[-1], st_tr.shape[-1], seq_len=seq_len, hidden=hidden, dropout=dropout, use_tap_head=use_tap_head).to(dev)
+    elif arch == "se_conv_bilstm":
+        model = SEConvBiLSTMNet(seq_tr.shape[-1], st_tr.shape[-1], seq_len=seq_len, hidden=hidden, dropout=dropout, use_tap_head=use_tap_head).to(dev)
     elif arch == "phys_unet":
         model = PhysWetnessUNet(seq_tr.shape[-1], st_tr.shape[-1], seq_len=seq_len, hidden=hidden, dropout=dropout).to(dev)
     else:
@@ -476,6 +648,15 @@ def train_sequence_model(
                 loss = loss_day + hourly_loss_weight * loss_hr
             else:
                 loss = loss_day
+
+            if boundary_loss_weight > 0.0 and getattr(model, "last_boundary_logits", None) is not None:
+                l0, l24 = model.last_boundary_logits
+                y0 = (bdh <= 1e-4).float()
+                y24 = (bdh >= 23.8).float()
+                bce0 = F.binary_cross_entropy_with_logits(l0.float(), y0, reduction="none")
+                bce24 = F.binary_cross_entropy_with_logits(l24.float(), y24, reduction="none")
+                loss_bnd = (bw * (bce0 + bce24)).sum() / (bw.sum() + 1e-6)
+                loss = loss + boundary_loss_weight * loss_bnd
 
             if use_fp16:
                 grad_scaler.scale(loss).backward()
@@ -572,3 +753,43 @@ def predict_sequence_hourly(
         np.clip(np.concatenate(dh_list), 0.0, 24.0).astype(np.float32),
         np.clip(np.concatenate(h_list, axis=0), 0.0, 1.0).astype(np.float32),
     )
+
+
+def predict_sequence_with_boundary(
+    model: nn.Module,
+    scaler: SequenceStandardizer,
+    seq_x: np.ndarray,
+    static_x: np.ndarray,
+    batch_size: int = 1024,
+    device: Optional[str] = None,
+) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+    """Return (dh_pred, h_prob, p_zero, p_full) from a TAP-enabled sequence model."""
+    dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    use_bf16 = dev.type == "cuda" and torch.cuda.get_device_capability(dev)[0] >= 8 and torch.cuda.is_bf16_supported()
+    amp_enabled = dev.type == "cuda"
+    amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    model = model.to(dev)
+    model.eval()
+    sx, stx = scaler.transform(seq_x, static_x)
+    t_sx = torch.from_numpy(sx)
+    t_st = torch.from_numpy(stx)
+    dh_list, h_list, p0_list, p24_list = [], [], [], []
+    has_bnd = False
+    with torch.no_grad():
+        for start in range(0, len(t_sx), batch_size):
+            bx = t_sx[start : start + batch_size].to(dev, non_blocking=True)
+            bst = t_st[start : start + batch_size].to(dev, non_blocking=True)
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_enabled):
+                p_dh, p_h = model(bx, bst)
+            dh_list.append(p_dh.float().cpu().numpy())
+            h_list.append(p_h.float().cpu().numpy())
+            bl = getattr(model, "last_boundary_logits", None)
+            if bl is not None:
+                has_bnd = True
+                p0_list.append(torch.sigmoid(bl[0].float()).cpu().numpy())
+                p24_list.append(torch.sigmoid(bl[1].float()).cpu().numpy())
+    dh_arr = np.clip(np.concatenate(dh_list), 0.0, 24.0).astype(np.float32)
+    h_arr = np.clip(np.concatenate(h_list, axis=0), 0.0, 1.0).astype(np.float32)
+    p0_arr = np.concatenate(p0_list).astype(np.float32) if has_bnd else None
+    p24_arr = np.concatenate(p24_list).astype(np.float32) if has_bnd else None
+    return dh_arr, h_arr, p0_arr, p24_arr

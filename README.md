@@ -97,7 +97,7 @@ python data/code_kit/run.py \
 # Individual contribution ablations
 python data/code_kit/run.py --team team_model --train data/code_kit/sample/train --test data/code_kit/sample/test --external external_data --params '{"use_physics_and_sequence": false}'
 python data/code_kit/run.py --team team_model --train data/code_kit/sample/train --test data/code_kit/sample/test --external external_data --params '{"use_sim2_reanalysis": false}'
-python data/code_kit/run.py --team team_model --train data/code_kit/sample/train --test data/code_kit/sample/test --external external_data --params '{"use_meteofrance_pretrain": false}'
+python data/code_kit/run.py --team team_model --train data/code_kit/sample/train --test data/code_kit/sample/test --external external_data --params '{"use_bayes_hurdle": false}'
 ```
 
 ### B. Run Spatial-Temporal Cross-Validation Benchmarks
@@ -112,6 +112,9 @@ python benchmark_v2.py
 
 # Phase 3: 94-department Météo-France calibrated-physics pre-training -> INRAE transfer
 python benchmark_pretrain.py
+
+# Phase 4 (Latest v4): Strict c=1.0 + CalibratedI5ODE + 3-family TAP DL + Joint Bayes Hurdle
+python benchmark_v4.py
 ```
 
 ### C. Reproduce **v1 Only** (`2.51597` Best Kaggle LB — Pure INRAE, Zero External Data!)
@@ -131,18 +134,18 @@ python data/code_kit/run.py \
   --team team_model \
   --train data/train \
   --test data/test \
-  --params '{"use_sim2_reanalysis": false, "use_meteofrance_pretrain": false}' \
+  --params '{"use_sim2_reanalysis": false}' \
   --out predictions_pure_inrae.csv
 ```
 
 ### D. Train Latest Full Model (`generate_submission.py`) & Generate `submission.csv`
-Trains the latest `team_model/model.py::Model` on 100% of training data (`2015–2023, 2025`) with external datasets, predicts on all 53 test-folder stations, verifies via official `code_kit/run.py::check()`, and writes the verified 9,898-row `submission.csv`:
+Trains the latest v4 `team_model/model.py::Model` on 100% of training data (`2015–2023, 2025`) with optional SIM2 reanalysis, predicts on all 53 test-folder stations, verifies via official `code_kit/run.py::check()`, and writes the verified 9,898-row submission to both `artifacts/submission_v4.csv` and `submission.csv`:
 
 ```bash
 python generate_submission.py
 ```
 
-*(Runtime: **~25 min** on RTX 4070 Laptop GPU / **~38–42 min** on Tesla T4 — ~9× inside the 6-hour budget.)*
+*(Runtime: **~29.7 min** on RTX 4070 Laptop GPU / **~42–48 min** on Tesla T4 — ~8× inside the 6-hour budget.)*
 
 ---
 
@@ -154,5 +157,6 @@ python generate_submission.py
 | **v1 (Best Kaggle LB)** | **2.51597** | 2.7426 | 2.4806 | 2.6116 | Pure INRAE physics + regime QC (`c=1.0`) + 45% GBDTs / 55% 48h DL + L1 Mean/WMed+Snap |
 | **v2** | **2.516** | 2.7177 | 2.4599 | 2.5888 | + SIM2 reanalysis + spatially-regularized 48h/72h DL (`c=1.0`) |
 | **v3** | **2.52563** | 2.7021 | 2.4386 | 2.5703 | + 94-dept MF calibrated-ODE pre-training + `c=0.25` *(isolated `c=1.0` as critical for equal-climate LB!)* |
+| **v4 (Latest — Ready!)** | *pending* | **2.6967** | **2.4550** | **2.5758** | **Strict `c=1.0`** + `alpha=0.45` per-(station,year) RH drift cal + `CalibratedI5ODE` + 42% GBDT / 58% 3-family TAP DL (`ConvBiGRU`, `SEConvBiLSTM`, `TCN_Attn` 48h/72h) + SIM2 + Joint `(GBDT+DL)` Bayes Hurdle (`P ≥ 0.50`) |
 
-See [`PROGRESS_REPORT.md`](PROGRESS_REPORT.md) for complete per-model tables, error analysis, empirical Météo-France sensor alignment (`0h` UTC / `0.483× FF` wind scaling), and the active **v4** feature-engineering & `c=1.0` roadmap.
+See [`PROGRESS_REPORT.md`](PROGRESS_REPORT.md) for complete per-model tables, error analysis, the **2023–2026 INRAE hygrometer drift discovery**, and empirical Météo-France sensor alignment (`0h` UTC / `0.483× FF` wind scaling).
