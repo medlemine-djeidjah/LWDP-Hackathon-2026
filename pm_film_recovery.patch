@@ -1,0 +1,22 @@
+--- a/team_model/features.py
++++ b/team_model/features.py
+@@ -440,12 +440,14 @@
+             sgc = 0.0
+         hyst_grs_cal[i] = sgc
+         # 5. Signed Penman-Monteith water film [0, 0.6 mm] normalized to [0, 1]
+-        wf = wf + 0.35 * (rri if rri < 2.0 else 2.0) - le_pm[i]
+-        if wf < 0.0:
++        # Treat unknown flux as a break in the water balance. Preserve the
++        # missing value for that hour and restart at the next usable hour.
++        if np.isfinite(le_pm[i]):
++            wf = min(0.6, max(0.0, wf + 0.35 * min(rri, 2.0) - le_pm[i]))
++            pm_film[i] = wf / 0.6
++        else:
+             wf = 0.0
+-        elif wf > 0.6:
+-            wf = 0.6
+-        pm_film[i] = wf / 0.6
++            pm_film[i] = np.nan
+         # 6. Continuous rain-memory decay & hours since rain
+         ev_k = le_pm[i] if le_pm[i] > 0.0 else 0.0
+         rd = rd * np.exp(-0.10 * (1.0 + 3.0 * ev_k))
