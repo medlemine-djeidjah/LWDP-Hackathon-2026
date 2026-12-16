@@ -1,59 +1,79 @@
-"""Hackathon-compliant Model class (v4) for INRAE Leaf Wetness Duration Prediction (2026).
+"""Hackathon-compliant Lean Water-Paper Model (v5) for INRAE Leaf Wetness Duration Prediction (2026).
 
-Interface (matches code_kit/run.py):
-    Model(use_physics_and_sequence=True, use_sim2_reanalysis=True, use_bayes_hurdle=True)
+Interface (matches data/code_kit/run.py):
+    Model(
+        use_water_pruning_and_physics=True,
+        use_synop_obs=True,
+        use_bayes_hurdle=True,
+    )
     fit(train_dir, external_dir=None) -> self
     predict(test_dir, external_dir=None) -> pd.DataFrame(['station_id', 'date', 'dh'])
 
+Lean 7-Model Water-Paper Architecture (~43 min on Tesla T4; ~11 min on RTX 4070; ZERO SIM2):
+  Directly grounded in Wang et al. (Water 2019, "Assessing Performance of Alternative
+  Empirical Models for Estimating Leaf Wetness Duration") — lean station-invariant feature
+  pruning, transpiration/dew water-balance physics, and complementary Neural + Modern CART
+  ensembles:
+    - 5 Pruned 48h Sequence Neural Models (80% weight; 3 distinct families with FiLM static
+      gating & Temporal Attention Pooling [TAP] daily-L1 + boundary heads):
+        1. ConvBiGRUNet 48h TAP (42ch + 50 static, Pruned + SYNOP 6ch, v4QC, weight 0.17)
+        2. ConvBiGRUNet 48h TAP (46ch + 54 static, Pruned + Wang ET4/SMLW + SYNOP 6ch, v4QC, weight 0.17)
+        3. ConvBiGRUNet 48h TAP (36ch + 38 static, Pure INRAE Pruned, SoftHealthV1, weight 0.16)
+        4. DilatedTCNAttnNet 48h TAP (42ch + 50 static, Pruned + SYNOP 6ch, SoftHealthV1, weight 0.18)
+        5. SEConvBiLSTMNet 48h TAP (42ch + 50 static, Pruned + SYNOP 6ch, v4QC, weight 0.12)
+    - 2 Modern-CART Daily L1 GBDT Models (20% weight; Pure INRAE + Physics + Wang Eq.2 CART):
+        6. LightGBM ExtraTrees L1 Regressor (SoftHealth^0.5, weight 0.11)
+        7. CatBoost Oblivious-Tree L1 Regressor (SoftHealth^0.5, weight 0.09)
+
 Three boolean-flagged Original Contributions (all True by default, max 3 per rules,
-with one dedicated boolean flag for our external data source as required):
-  1. use_physics_and_sequence:
-       - Hourly sensor cleaning + damped unsupervised per-(station, year) rainy-night
-         hygrometer drift self-calibration (alpha=0.45, correcting the 2023-2026 INRAE
-         capacitive hygrometer gain drift strictly from weather with zero target leakage).
-       - Thermodynamic & actinothermic dew/drying physics (Td, T-Td, grass I5-Td & I1n-Td,
-         radiative cooling I5-T, VPD, Stull wet-bulb, FAO-56 Kt, signed Penman-Monteith LE,
-         3-regime 1D canopy water-balance ODE, diurnal sub-periods, causal multi-day memory).
-       - 14-parameter 3-Quantile Physical Canopy ODE (`CalibratedI5CanopyODE`) calibrated
-         strictly on modern training INRAE rows -> daily + hourly physical trajectories for GBDTs.
-       - Training-only sensor-fault QC, overseas exclusion, dropping raw lat/lon, INRAE
-         2015-2018 vs 2019+ sensor-era alignment, and exact c=1.0 equal climate-zone balancing
-         (matching the 1-station-per-climate Public & Private Kaggle splits).
-       - Balanced 42% Multi-Resolution GBDTs (Daily L1: LGBM_ET, LGBM, CatBoost, XGB_L1_GPU;
-         Hourly 6-min + ODE trajectories: Hourly_XGB_GPU, Hourly_LGBM) + 58% Three-Family
-         Spatially-Regularized 48h & 72h PyTorch GPU Sequence Models (ConvBiGRUNet NoTAP & TAP,
-         SEConvBiLSTMNet TAP, DilatedTCNAttnNet 48h & 72h TAP; dual raw-RH & drift-cal-RH seeds)
-         with Temporal Attention Pooling Daily-L1 Residual Heads, aggregated via L1-robust
-         50/50 Weighted Mean + Weighted Median.
-  2. use_sim2_reanalysis:
-       Météo-France SIM2 / SAFRAN 8x8 km daily meteorological reanalysis (zero leaf wetness
-       columns; documented in external_data.md): downward longwave IR cooling & sky emissivity,
-       Soil Wetness Index (SWI/SSWI), real/potential ET evaporative fraction, snowpack/snow
-       fraction, specific humidity -> `lgbm_et_sim2` and `tcn_attn_72h_tap_sim2` (strictly pure
-       physical SIM2 variables for neural nets). Degrades gracefully when external_dir is None.
+with one dedicated boolean flag for our single external data source as required):
+  1. use_water_pruning_and_physics:
+       - Strictly per-(station, year)-isolated unsupervised hybrid rainy-night/rainy-day
+         hygrometer drift self-calibration (alpha=0.75) + analytical Gaussian CDF recalibration
+         of sub-hourly u9/u8/u4 counters (zero target leakage, zero external data).
+       - Thermodynamic & transpiration/SMLW physics: corrected Wang et al. Eq. 2 CART z2 (RH^2),
+         fixed Penman-Monteith wetness film (pm_film), separated dew vs rain canopy water balance
+         (vpd_grass, dew_flux, wb_dew, wb_rain), unsupervised daytime i5 drift calibration.
+       - Wang et al. (2019) station-fingerprint input pruning for neural networks (41->36 hourly
+         channels, 57->38 static features, removing altitude/daylength/wind-rose memorizers).
+       - Training-only sensor-health weighting (SoftHealthV1 / v4QC dual-weight bagging),
+         overseas exclusion, and exact c=1.0 equal climate-zone balancing across 3-family 48h TAP
+         sequence models + 2-family modern CART daily GBDTs.
+  2. use_synop_obs:
+       Official Météo-France 3-hourly WMO SYNOP surface observations (120 MB total, zero leaf
+       wetness columns, `etat_sol` strictly excluded; documented in external_data.md):
+       cloud cover/ceiling (n, nbas, hbas), visibility/fog (vv), WMO drizzle/fog codes (ww),
+       sea-level pressure (pmer, tend24), and airmass DPD. Learns the continuous mainland CORE40
+       station set strictly inside fit() and interpolates via NaN-masked softened IDW (k=6) to
+       6 hourly-interpolated channels + 12 daily/static features (strictly station-year-demeaned
+       differentials only). Degrades gracefully when external_dir is None or partial.
   3. use_bayes_hurdle:
-       Threshold-free Joint (GBDT + Sequence-DL) Bayes-Optimal [0, 24] L1 Hurdle Calibration:
-       combines calibrated P(dh==0) and P(dh>=23.8) from LGBMClassifier + CatBoostClassifier
-       and all TAP Sequence-DL boundary heads (`0.55 * P_GBDT + 0.45 * P_DL`), applying the
-       exact L1 conditional-median theorem (`P >= 0.50` -> exact 0 or 24) with zero tuned thresholds.
+       Exact 5-Quantile Continuous Bayes-Optimal [0, 24] L1 Hurdle Calibration:
+       combines boundary probabilities P(dh==0) and P(dh>=23.8) from LGBM+CatBoost classifiers
+       and all TAP sequence heads (`0.50*P_GBDT + 0.50*P_DL`), snaps P>=0.50 to exact 0/24, and
+       shifts interior predictions via the exact L1 conditional-median quantile theorem
+       tau* = (0.5 - p0) / (1 - p0 - p24) interpolated across 5 monotonic interior quantile
+       LGBM_ET regressors [0.05, 0.25, 0.50, 0.75, 0.95] (damped scale=0.25).
 """
 import gc
+import glob
+import os
 import warnings
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
 import torch
-import xgboost as xgb
 from catboost import CatBoostClassifier, CatBoostRegressor
 
 import features as F
 import nn_models as NN
-import physics_ode as ODE
+import synop_loader as SYN
 
 warnings.filterwarnings("ignore")
 
+# Base 41 hourly sequence channels prior to Wang et al. (2019) station-fingerprint pruning
 V1_SEQ_CHANNELS = [
     "t", "u", "rg", "par_h", "rr", "ws", "vx", "i5", "u8", "u9", "u_ge80",
     "td", "dpd_air", "dpd_grass", "rad_cool", "vpd", "wbd",
@@ -64,6 +84,14 @@ V1_SEQ_CHANNELS = [
     "hr_sin", "hr_cos", "doy_sin", "doy_cos", "is_night", "daylength", "altitude",
 ]
 
+# Wang et al. (2019) pruned 36 hourly channels (drops station-memorizable altitude/daylength/doy/par_h)
+PRUNED_DROP_SEQ = {"altitude", "par_h", "doy_sin", "doy_cos", "daylength"}
+PRUNED_SEQ_CHANNELS = [c for c in V1_SEQ_CHANNELS if c not in PRUNED_DROP_SEQ]  # 36ch
+
+# 4 Wang transpiration & separated dew/rain SMLW hourly channels (used in W1 BiGRU branch)
+WATER_ET4_CHANNELS = ["le_pm", "vpd_grass", "wb_dew", "wb_rain"]
+
+# Base 57 static daily context columns prior to Wang et al. pruning
 V1_STATIC_COLS = [
     "altitude", "daylength", "nightlength", "doy_sin", "doy_cos", "doy_sin2", "doy_cos2",
     "i1n", "i1x", "i5n", "i5x", "s1n", "s1x", "s5m", "etpp",
@@ -77,59 +105,110 @@ V1_STATIC_COLS = [
     "tm_anom_7d", "um_anom_7d", "carryover_wet", "is_modern_era", "is_trans_era",
 ]
 
-STATIC_PURE_SIM2 = [
-    "sim_net_lw_mean", "sim_sky_emissivity", "sim_swi", "sim_sswi_10j",
-    "sim_evap_frac", "sim_snow_precip_frac", "sim_hteurneige", "sim_q",
-    "lag1_sim_net_lw_mean", "lag1_sim_swi",
+# Wang et al. (2019) pruned 38 static columns (drops station-fingerprint/collinear features)
+PRUNED_DROP_STATIC = {
+    "altitude", "daylength", "nightlength", "doy_sin2", "doy_cos2",
+    "d_v_north_frac", "d_v_sw_frac", "d_gust_ratio", "d_par_rg_ratio",
+    "u4", "u8", "un", "ux", "vx", "i1x", "i5x", "s1x", "s5m", "roll14_rr_sum",
+}
+PRUNED_STATIC_COLS = [c for c in V1_STATIC_COLS if c not in PRUNED_DROP_STATIC]  # 38 static
+
+# 12 clean SYNOP CORE40 static features (strictly physical + station-year-demeaned syd_*)
+SYNOP_STATIC_COLS = [
+    "syn_nt_nbas", "syn_nt_logvv_min", "syn_nt_fog2k", "syn_nt_mist6k",
+    "syn_ww_driz", "syn_ww_fog", "syn_pmer", "syn_tend24",
+    "syn_dpd_mean", "syd_syn_u_diff", "syd_syn_dpd_diff", "lag1_syn_nt_fog2k",
 ]
 
-V1_HR_MERGE_COLS = [
-    "i1n", "i1x", "s1n", "s1x", "s5m", "etpp",
-    "d_kt_clear", "d_i1n_minus_tn", "d_dpd_i1n", "d_tm_minus_s1",
-    "d_v_north_frac", "d_v_sw_frac",
-    "lag1_rr", "lag1_eod_wb", "roll7_rr_sum", "roll7_water_bal",
-    "is_modern_era", "is_trans_era",
+# 4 Wang transpiration / SMLW / corrected Eq.2 CART static features (used in W1 BiGRU branch)
+WATER_ET4_STATIC_COLS = [
+    "h_vpd_grass_mean", "h_wb_dew_sum", "h_wb_rain_sum", "new_cart_z2_night",
 ]
 
-ODE_DAILY_COLS = [
-    "cal_ode_q50_sum", "cal_ode_q70_sum", "cal_ode_q30_sum", "cal_ode_iqr",
-    "cal_ode_q50_night", "cal_ode_q50_morn", "cal_ode_q50_aft", "cal_ode_q50_eve",
-    "cal_ode_q50_max", "cal_ode_q50_min", "cal_ode_q50_gt05",
-    "cal_ode_burnoff_hr", "cal_ode_onset_hr", "cal_ode_eod",
-]
-
+# Feature tokens excluded from base v1 before selectively adding validated pure physics groups
 POST_V1_TOKENS = (
-    "sim_", "lag1_sim_", "lead1_",
+    "sim_", "lag1_sim_", "lead1_", "syn_", "lag1_syn_", "lead1_syn_",
     "hyst_", "le_pm", "pm_film", "cart_", "rain_decay", "hrs_since_rain",
     "rad_dew_rate", "frost_wet", "u_cal", "ucal", "dpd_air_cal", "dpd_grass_cal", "dpdgc",
     "sp_predawn", "sp_burnoff", "sp_midday", "sp_presunset", "sp_postsunset",
     "hrs_wet_after_sunrise", "hrs_wet_before_sunset", "hrs_pure_dew_hyst", "hrs_le_cond",
     "d_i1n_minus_i5n", "d_i1x_minus_i5x", "d_dew_dominant", "d_rain_share_night", "hrs_since_sunrise",
+    "vpd_grass", "dew_flux", "wb_dew", "wb_rain", "sim_raw_", "syd_", "lead1_h_", "new_",
 )
 
-RH_CAL_ALPHA = 0.45
+RH_CAL_ALPHA = 0.75
+QUANTILE_ALPHAS = [0.05, 0.25, 0.50, 0.75, 0.95]
+BAYES_SHIFT_SCALE = 0.25
+
+# Strictly cross-year nested CV-validated weights for the 7-model Water-Lean champion (sum = 1.00)
+ENSEMBLE_WEIGHTS = {
+    "bigru_prun_syn_v4qc": 0.17,
+    "bigru_w1_et4_syn": 0.17,
+    "bigru_prun_pure_sh1": 0.16,
+    "tcn_attn_prun_syn_sh1": 0.18,
+    "sebilstm_prun_syn_v4qc": 0.12,
+    "lgbm_et_pure": 0.11,
+    "catboost_pure": 0.09,
+}
 
 
-def _weighted_median_rows(mat: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Compute row-wise weighted median for L1-robust ensembling."""
-    w = np.asarray(weights, dtype=np.float64)
-    w = w / (w.sum() + 1e-12)
-    out = np.empty(len(mat), dtype=np.float64)
-    for i in range(len(mat)):
-        row = mat[i]
-        idx = np.argsort(row)
-        pos = min(int(np.searchsorted(np.cumsum(w[idx]), 0.5)), len(idx) - 1)
-        out[i] = row[idx[pos]]
-    return out
+def _scan_years_in_dir(folder: str) -> List[int]:
+    """Quickly scan available calendar years strictly from daily CSVs in `folder`."""
+    yrs: Set[int] = set()
+    for fp in sorted(glob.glob(os.path.join(folder, "daily", "*.csv"))):
+        s = pd.read_csv(fp, usecols=["date_j"])
+        if len(s) > 0:
+            yrs.update(s["date_j"].astype(str).str[:4].astype(int).unique().tolist())
+    return sorted(yrs)
+
+
+def _select_pure_plus_daily_cols(all_cols: List[str]) -> List[str]:
+    """Select validated Pure INRAE + Physics + SMLW + Wang Eq.2 CART + daytime i5 cal daily columns."""
+    base_v1 = [c for c in all_cols if not any(tok in c for tok in POST_V1_TOKENS)]
+    grp_lead1 = [c for c in all_cols if c.startswith("lead1_") and "syn_" not in c and "sim_" not in c]
+    grp_solar = [
+        c for c in all_cols
+        if any(
+            tok in c
+            for tok in (
+                "sp_predawn", "sp_burnoff", "sp_midday", "sp_presunset", "sp_postsunset",
+                "hrs_wet_after_sunrise", "hrs_wet_before_sunset",
+            )
+        )
+    ]
+    grp_phys = [
+        c for c in all_cols
+        if any(
+            tok in c
+            for tok in (
+                "hyst_", "le_pm", "pm_film", "cart_", "rain_decay", "hrs_since_rain",
+                "rad_dew_rate", "frost_wet", "hrs_pure_dew_hyst", "hrs_le_cond",
+                "d_i1n_minus_i5n", "d_i1x_minus_i5x", "d_dew_dominant", "d_rain_share_night",
+            )
+        )
+        and "cal" not in c
+        and not c.startswith("new_")
+    ]
+    grp_smlw = [c for c in all_cols if any(tok in c for tok in ("vpd_grass", "dew_flux", "wb_dew", "wb_rain"))]
+    grp_new_pure = [
+        c for c in all_cols
+        if c.startswith("new_") and not any(k in c for k in ("shelter", "cold_pool", "rh_sim"))
+    ]
+    return list(dict.fromkeys(base_v1 + grp_lead1 + grp_solar + grp_phys + grp_smlw + grp_new_pure))
+
+
+def _select_synop_daily_cols(all_cols: List[str]) -> List[str]:
+    """Select clean atmospheric SYNOP daily columns (zero raw un-demeaned station offsets)."""
+    return [c for c in all_cols if c.startswith(("syn_", "lag1_syn_", "lead1_syn_", "syd_syn_"))]
 
 
 def _align_seq_tensor(
     seq_x: np.ndarray,
     cur_channels: List[str],
     expected_channels: List[str],
-    window: int,
+    window: int = 48,
 ) -> np.ndarray:
-    """Slice window and defensively align sequence channels even if SIM2 is partial/absent."""
+    """Slice window and defensively align sequence channels even if external SYNOP is absent at predict time."""
     n = seq_x.shape[0]
     w_avail = min(window, seq_x.shape[1])
     if cur_channels == expected_channels and seq_x.shape[1] >= window:
@@ -143,607 +222,452 @@ def _align_seq_tensor(
     return out
 
 
+def _interp_quantiles(q_mat: np.ndarray, alphas: np.ndarray, tau: np.ndarray) -> np.ndarray:
+    """Vectorized piecewise-linear interpolation of monotonic conditional quantile curves at tau in [0, 1]."""
+    tc = np.clip(tau, float(alphas[0]), float(alphas[-1]))
+    idx = np.clip(np.searchsorted(alphas, tc, side="right") - 1, 0, len(alphas) - 2)
+    frac = (tc - alphas[idx]) / (alphas[idx + 1] - alphas[idx] + 1e-12)
+    rows = np.arange(len(tau))
+    return q_mat[rows, idx] * (1.0 - frac) + q_mat[rows, idx + 1] * frac
+
+
 class Model:
     def __init__(
         self,
-        use_physics_and_sequence: bool = True,
-        use_sim2_reanalysis: bool = True,
+        use_water_pruning_and_physics: bool = True,
+        use_synop_obs: bool = True,
         use_bayes_hurdle: bool = True,
     ):
-        self.use_physics_and_sequence = bool(use_physics_and_sequence)
-        self.use_sim2_reanalysis = bool(use_sim2_reanalysis)
+        self.use_water_pruning_and_physics = bool(use_water_pruning_and_physics)
+        self.use_synop_obs = bool(use_synop_obs)
         self.use_bayes_hurdle = bool(use_bayes_hurdle)
 
-        # Learned artifacts populated strictly in fit()
-        self.daily_pure_cols_: List[str] = []
-        self.daily_sim2_cols_: List[str] = []
-        self.hr_feat_cols_: List[str] = []
-        self.hr_merge_cols_: List[str] = []
-        self.static_clean_cols_: List[str] = []
-        self.static_sim2_cols_: List[str] = []
-        self.dl_pure_channels_: List[str] = []
-        self.dl_sim2_channels_: List[str] = []
-        self.has_sim2_: bool = False
-        self.has_ode_: bool = False
+        # Learned artifacts populated strictly inside fit()
+        self.synop_core_wmos_: Optional[Set[int]] = None
+        self.has_synop_: bool = False
         self.is_small_data_: bool = False
 
-        self.ode_model_: Optional[ODE.CalibratedI5CanopyODE] = None
-        self.daily_models_: Dict[str, List[object]] = {}
-        self.daily_sim2_models_: Dict[str, List[object]] = {}
-        self.hourly_models_: Dict[str, object] = {}
+        self.daily_pure_cols_: List[str] = []
+        self.hurdle_cols_: List[str] = []
+
+        self.daily_models_: Dict[str, object] = {}
         self.hurdle_p0_models_: Dict[str, object] = {}
         self.hurdle_p24_models_: Dict[str, object] = {}
+        self.hurdle_q_models_: List[object] = []
         self.seq_models_: List[dict] = []
 
     def _prepare_daily_frame(self, dy: pd.DataFrame, folder: str, is_predict: bool) -> pd.DataFrame:
-        if self.use_physics_and_sequence:
+        if self.use_water_pruning_and_physics:
             return F.add_era_columns(dy, is_predict=is_predict)
         st = F._read_stations(folder)[["station_id", "longitude", "latitude"]]
         return dy.merge(st, on="station_id", how="left")
 
     def fit(self, train_dir: str, external_dir: Optional[str] = None) -> "Model":
-        need_hourly = self.use_physics_and_sequence
-        ds_cal = F.load_dataset(
+        # 1. Learn continuous mainland WMO CORE40 stations strictly from training years
+        self.synop_core_wmos_ = None
+        if self.use_synop_obs and external_dir is not None:
+            train_years = _scan_years_in_dir(train_dir)
+            self.synop_core_wmos_ = SYN.learn_core_wmo_stations(external_dir, train_years)
+
+        # 2. Load strictly per-(station, year)-isolated daily & 48h sequence dataset (ZERO SIM2)
+        ds = F.load_dataset(
             train_dir,
-            use_physics=self.use_physics_and_sequence,
-            return_hourly=need_hourly,
-            return_sequences=need_hourly,
+            use_physics=self.use_water_pruning_and_physics,
+            return_hourly=False,
+            return_sequences=self.use_water_pruning_and_physics,
             external_dir=external_dir,
-            use_external_data=self.use_sim2_reanalysis,
-            seq_window=72,
-            rh_cal_alpha=RH_CAL_ALPHA if self.use_physics_and_sequence else 0.0,
+            use_external_data=False,
+            use_synop_obs=self.use_synop_obs,
+            synop_core_wmos=self.synop_core_wmos_,
+            seq_window=48,
+            rh_cal_alpha=RH_CAL_ALPHA if self.use_water_pruning_and_physics else 0.0,
         )
-        dy_raw = ds_cal["daily"]
+        dy_raw = ds["daily"]
         dy_raw["dh"] = dy_raw["dh"].clip(0.0, 24.0)
-        self.has_sim2_ = bool(ds_cal.get("has_sim2", False))
-        seq_ch_all = list(ds_cal["seq_channels"])
-        seq72_cal = ds_cal.get("seq_x")
-        seq_yh = ds_cal.get("seq_y_h")
+        self.has_synop_ = bool(ds.get("has_synop", False))
+        seq_ch_all = list(ds.get("seq_channels", []))
+        seq48 = ds.get("seq_x")
+        seq_yh = ds.get("seq_y_h")
 
-        # Strict c=1.0 equal climate-zone balancing + sensor QC + hardware-era weighting
-        keep_mask, w_tr = F.compute_regime_weights_and_mask(
-            dy_raw, use_regime_cleaning=self.use_physics_and_sequence, clim_power=1.0
-        )
         dy_prep = self._prepare_daily_frame(dy_raw, train_dir, is_predict=False)
-        tr_idx = np.flatnonzero(keep_mask.values)
-        self.is_small_data_ = len(tr_idx) < 5000
+        y_all = dy_raw["dh"].values.astype(np.float32)
 
-        # --- 0. Fit 14-Param 3-Quantile Physical Canopy ODE strictly on training rows ---
-        self.ode_model_ = None
-        self.has_ode_ = False
-        ode_tr_dict: Optional[Dict[str, np.ndarray]] = None
-        if (
-            self.use_physics_and_sequence
-            and seq72_cal is not None
-            and seq_yh is not None
-            and np.isfinite(seq_yh[tr_idx]).all(axis=1).sum() >= 100
-        ):
-            mod_yrs = dy_raw.iloc[tr_idx]["year"].values
-            ode_sel = (mod_yrs >= 2019) if (mod_yrs >= 2019).sum() >= 500 else np.ones(len(tr_idx), dtype=bool)
-            self.ode_model_ = ODE.fit_inrae_i5_ode(
-                seq72_cal[tr_idx[ode_sel], :48, :],
-                seq_ch_all,
-                seq_yh[tr_idx[ode_sel]],
-                w_tr[ode_sel],
-                epochs=15 if self.is_small_data_ else 45,
-                seed=42,
-            )
-            ode_tr_dict = ODE.predict_inrae_i5_ode(self.ode_model_, seq72_cal[tr_idx, :48, :], seq_ch_all)
-            self.has_ode_ = True
+        # 3. Compute strict c=1.0 training-only sensor-health weight sets (v4QC, SH05, SH075, SH1)
+        idx_v4, w_v4 = F.compute_soft_health_weights_and_mask(
+            dy_raw,
+            use_regime_cleaning=self.use_water_pruning_and_physics,
+            clim_power=1.0,
+            soft_health_power=0.0,
+        )
+        idx_sh05, w_sh05 = F.compute_soft_health_weights_and_mask(
+            dy_raw,
+            use_regime_cleaning=self.use_water_pruning_and_physics,
+            clim_power=1.0,
+            soft_health_power=0.5,
+        )
+        idx_sh075, w_sh075 = F.compute_soft_health_weights_and_mask(
+            dy_raw,
+            use_regime_cleaning=self.use_water_pruning_and_physics,
+            clim_power=1.0,
+            soft_health_power=0.75,
+        )
+        idx_sh1, w_sh1 = F.compute_soft_health_weights_and_mask(
+            dy_raw,
+            use_regime_cleaning=self.use_water_pruning_and_physics,
+            clim_power=1.0,
+            soft_health_power=1.0,
+        )
+        self.is_small_data_ = len(idx_v4) < 5000
 
-        # Select clean daily features (pure v1_318 + 14 ODE for pure models; + SIM2 for SIM2 model)
-        if self.use_physics_and_sequence:
+        # 4. Select clean daily GBDT & Hurdle feature columns
+        if self.use_water_pruning_and_physics:
             all_d = F.get_daily_feature_columns(dy_prep, include_era=True)
-            base_pure = [c for c in all_d if not any(tok in c for tok in POST_V1_TOKENS)]
-            sim2_d = [c for c in all_d if c.startswith(("sim_", "lag1_sim_"))]
-            self.daily_pure_cols_ = base_pure + (ODE_DAILY_COLS if self.has_ode_ else [])
-            self.daily_sim2_cols_ = base_pure + sim2_d + (ODE_DAILY_COLS if self.has_ode_ else [])
+            self.daily_pure_cols_ = _select_pure_plus_daily_cols(all_d)
+            syn_d = _select_synop_daily_cols(all_d) if self.has_synop_ else []
+            self.hurdle_cols_ = list(dict.fromkeys(self.daily_pure_cols_ + syn_d))
         else:
-            base_cols = F.get_daily_feature_columns(dy_prep, include_era=False)
-            self.daily_pure_cols_ = base_cols + [c for c in ["latitude", "longitude"] if c in dy_prep.columns]
-            self.daily_sim2_cols_ = list(self.daily_pure_cols_)
+            all_d = F.get_daily_feature_columns(dy_prep, include_era=False)
+            raw_cols = [c for c in all_d if not c.startswith(("sim_", "lag1_sim_"))]
+            self.daily_pure_cols_ = raw_cols + [c for c in ["latitude", "longitude"] if c in dy_prep.columns]
+            self.hurdle_cols_ = list(self.daily_pure_cols_)
 
-        tr_df = dy_prep.iloc[tr_idx].copy()
-        if self.has_ode_ and ode_tr_dict is not None:
-            for oc in ODE_DAILY_COLS:
-                tr_df[oc] = ode_tr_dict[oc]
+        # --- A. 2 Modern-CART Daily L1 GBDT Models (LGBM ExtraTrees + CatBoost, SH05) ---
+        X_sh05 = dy_prep.iloc[idx_sh05][self.daily_pure_cols_].values.astype(np.float32)
+        y_sh05 = y_all[idx_sh05]
 
-        X_tr_pure = tr_df[self.daily_pure_cols_]
-        y_tr = tr_df["dh"].values.astype(np.float32)
+        n_est_lgb = 200 if self.is_small_data_ else 1200
+        n_iter_cb = 300 if self.is_small_data_ else 1500
+        min_leaf = 10 if self.is_small_data_ else 60
+        num_leaves = 31 if self.is_small_data_ else 63
 
-        min_leaf_et = 10 if self.is_small_data_ else 40
-        min_leaf_lgb = 10 if self.is_small_data_ else 45
-        n_est_et = 260 if self.is_small_data_ else 1400
-        n_est_lgb = 220 if self.is_small_data_ else 1200
-        n_iter_cb = 350 if self.is_small_data_ else 2200
-        n_est_xgb = 240 if self.is_small_data_ else 1400
-
-        # --- 1. Daily L1 GBDT Family (RH-cal + CalibratedI5ODE, strict c=1.0) ---
         self.daily_models_ = {}
-        self.daily_sim2_models_ = {}
-
-        et_seeds = [42] if self.is_small_data_ else [42, 1042]
-        self.daily_models_["lgbm_et"] = []
-        for sd in et_seeds:
-            m = lgb.LGBMRegressor(
-                objective="mae", extra_trees=True, n_estimators=n_est_et, learning_rate=0.025,
-                num_leaves=31 if self.is_small_data_ else 95, colsample_bytree=0.55,
-                subsample=0.80, subsample_freq=1, min_child_samples=min_leaf_et,
-                reg_alpha=1.2, reg_lambda=3.5, random_state=sd, n_jobs=8, verbose=-1,
-            )
-            m.fit(X_tr_pure, y_tr, sample_weight=w_tr)
-            self.daily_models_["lgbm_et"].append(m)
-
-        if self.has_sim2_ and len(self.daily_sim2_cols_) > len(self.daily_pure_cols_):
-            X_tr_sim2 = tr_df[self.daily_sim2_cols_]
-            self.daily_sim2_models_["lgbm_et_sim2"] = []
-            for sd in et_seeds:
-                ms = lgb.LGBMRegressor(
-                    objective="mae", extra_trees=True, n_estimators=n_est_et, learning_rate=0.025,
-                    num_leaves=31 if self.is_small_data_ else 95, colsample_bytree=0.55,
-                    subsample=0.80, subsample_freq=1, min_child_samples=min_leaf_et,
-                    reg_alpha=1.2, reg_lambda=3.5, random_state=sd + 77, n_jobs=8, verbose=-1,
-                )
-                ms.fit(X_tr_sim2, y_tr, sample_weight=w_tr)
-                self.daily_sim2_models_["lgbm_et_sim2"].append(ms)
-            del X_tr_sim2
-
-        lgb_seeds = [42] if self.is_small_data_ else [42, 1042]
-        self.daily_models_["lgbm"] = []
-        for sd in lgb_seeds:
-            m_lgb = lgb.LGBMRegressor(
-                objective="mae", n_estimators=n_est_lgb, learning_rate=0.025,
-                num_leaves=31 if self.is_small_data_ else 63, colsample_bytree=0.55,
-                subsample=0.80, subsample_freq=1, min_child_samples=min_leaf_lgb,
-                reg_alpha=1.5, reg_lambda=4.0, random_state=sd, n_jobs=8, verbose=-1,
-            )
-            m_lgb.fit(X_tr_pure, y_tr, sample_weight=w_tr)
-            self.daily_models_["lgbm"].append(m_lgb)
+        m_et = lgb.LGBMRegressor(
+            objective="mae",
+            extra_trees=True,
+            n_estimators=n_est_lgb,
+            learning_rate=0.025,
+            num_leaves=num_leaves,
+            min_child_samples=min_leaf,
+            subsample=0.80,
+            subsample_freq=1,
+            colsample_bytree=0.55,
+            reg_alpha=1.5,
+            reg_lambda=4.0,
+            random_state=42,
+            n_jobs=12,
+            verbose=-1,
+        )
+        m_et.fit(X_sh05, y_sh05, sample_weight=w_sh05)
+        self.daily_models_["lgbm_et_pure"] = m_et
 
         m_cb = CatBoostRegressor(
-            loss_function="MAE", iterations=n_iter_cb, learning_rate=0.035,
-            depth=6 if self.is_small_data_ else 7, l2_leaf_reg=6.0, random_strength=1.5,
-            subsample=0.80, rsm=0.60, random_seed=42, thread_count=8, verbose=0,
+            loss_function="MAE",
+            iterations=n_iter_cb,
+            learning_rate=0.035,
+            depth=6 if self.is_small_data_ else 7,
+            l2_leaf_reg=6.0,
+            random_strength=1.2,
+            subsample=0.80,
+            rsm=0.55,
+            random_seed=42,
+            thread_count=12,
+            verbose=0,
         )
-        m_cb.fit(X_tr_pure, y_tr, sample_weight=w_tr)
-        self.daily_models_["catboost"] = [m_cb]
+        m_cb.fit(X_sh05, y_sh05, sample_weight=w_sh05)
+        self.daily_models_["catboost_pure"] = m_cb
+        del X_sh05
 
-        m_xgb = xgb.XGBRegressor(
-            objective="reg:absoluteerror", tree_method="hist",
-            device="cuda" if torch.cuda.is_available() else "cpu",
-            n_estimators=n_est_xgb, learning_rate=0.025, max_depth=6 if self.is_small_data_ else 7,
-            min_child_weight=15 if self.is_small_data_ else 50, subsample=0.80,
-            colsample_bytree=0.55, reg_alpha=1.5, reg_lambda=4.0, random_state=42, n_jobs=8,
-        )
-        m_xgb.fit(X_tr_pure.values.astype(np.float32), y_tr, sample_weight=w_tr)
-        self.daily_models_["xgb_l1"] = [m_xgb]
-
-        # --- 2. Bayes-Optimal [0, 24] Hurdle Classifiers (LGBM + CatBoost GPU) ---
+        # --- B. Exact 5-Quantile Continuous Bayes-Optimal [0, 24] L1 Hurdle ---
         self.hurdle_p0_models_ = {}
         self.hurdle_p24_models_ = {}
-        if self.use_bayes_hurdle and not self.is_small_data_:
-            y0 = (y_tr <= 1e-4).astype(int)
-            y24 = (y_tr >= 23.8).astype(int)
-            if y0.sum() >= 20 and (1 - y0).sum() >= 20:
-                c0_lgb = lgb.LGBMClassifier(
-                    objective="binary", n_estimators=550, learning_rate=0.03, num_leaves=47,
-                    colsample_bytree=0.55, subsample=0.80, subsample_freq=1, min_child_samples=60,
-                    reg_alpha=1.5, reg_lambda=4.0, random_state=42, n_jobs=8, verbose=-1,
-                )
-                c0_lgb.fit(X_tr_pure, y0, sample_weight=w_tr)
-                self.hurdle_p0_models_["lgb"] = c0_lgb
+        self.hurdle_q_models_ = []
+        if self.use_bayes_hurdle:
+            X_h_bnd = dy_prep.iloc[idx_sh075][self.hurdle_cols_].values.astype(np.float32)
+            y_h_bnd = y_all[idx_sh075]
+            y0 = (y_h_bnd <= 0.05).astype(np.int32)
+            y24 = (y_h_bnd >= 23.8).astype(np.int32)
 
-                c0_cb = CatBoostClassifier(
-                    loss_function="Logloss", task_type="GPU" if torch.cuda.is_available() else "CPU",
-                    iterations=1200, learning_rate=0.035, depth=6, l2_leaf_reg=6.0,
-                    random_seed=42, verbose=0,
-                )
-                c0_cb.fit(X_tr_pure.values.astype(np.float32), y0, sample_weight=w_tr)
-                self.hurdle_p0_models_["cb"] = c0_cb
+            c_est = 120 if self.is_small_data_ else 700
+            cb_iter = 160 if self.is_small_data_ else 800
+            c_leaf = 10 if self.is_small_data_ else 60
+            c_leaves = 23 if self.is_small_data_ else 48
 
-            if y24.sum() >= 20 and (1 - y24).sum() >= 20:
-                c24_lgb = lgb.LGBMClassifier(
-                    objective="binary", n_estimators=400, learning_rate=0.03, num_leaves=31,
-                    colsample_bytree=0.55, subsample=0.80, subsample_freq=1, min_child_samples=60,
-                    reg_alpha=1.5, reg_lambda=4.0, random_state=142, n_jobs=8, verbose=-1,
+            if y0.sum() >= 15 and (1 - y0).sum() >= 15:
+                cl0 = lgb.LGBMClassifier(
+                    objective="binary",
+                    extra_trees=True,
+                    n_estimators=c_est,
+                    learning_rate=0.028,
+                    num_leaves=c_leaves,
+                    min_child_samples=c_leaf,
+                    subsample=0.80,
+                    subsample_freq=1,
+                    colsample_bytree=0.55,
+                    reg_alpha=1.5,
+                    reg_lambda=4.0,
+                    random_state=42,
+                    n_jobs=12,
+                    verbose=-1,
                 )
-                c24_lgb.fit(X_tr_pure, y24, sample_weight=w_tr)
-                self.hurdle_p24_models_["lgb"] = c24_lgb
+                cl0.fit(X_h_bnd, y0, sample_weight=w_sh075)
+                self.hurdle_p0_models_["lgb"] = cl0
 
-                c24_cb = CatBoostClassifier(
-                    loss_function="Logloss", task_type="GPU" if torch.cuda.is_available() else "CPU",
-                    iterations=900, learning_rate=0.035, depth=6, l2_leaf_reg=6.0,
-                    random_seed=142, verbose=0,
+                cc0 = CatBoostClassifier(
+                    loss_function="Logloss",
+                    iterations=cb_iter,
+                    learning_rate=0.04,
+                    depth=5 if self.is_small_data_ else 6,
+                    l2_leaf_reg=6.0,
+                    random_seed=42,
+                    thread_count=12,
+                    verbose=0,
                 )
-                c24_cb.fit(X_tr_pure.values.astype(np.float32), y24, sample_weight=w_tr)
-                self.hurdle_p24_models_["cb"] = c24_cb
+                cc0.fit(X_h_bnd, y0, sample_weight=w_sh075)
+                self.hurdle_p0_models_["cb"] = cc0
 
-        del X_tr_pure, tr_df
+            if y24.sum() >= 15 and (1 - y24).sum() >= 15:
+                cl24 = lgb.LGBMClassifier(
+                    objective="binary",
+                    extra_trees=True,
+                    n_estimators=c_est,
+                    learning_rate=0.028,
+                    num_leaves=c_leaves,
+                    min_child_samples=c_leaf,
+                    subsample=0.80,
+                    subsample_freq=1,
+                    colsample_bytree=0.55,
+                    reg_alpha=1.5,
+                    reg_lambda=4.0,
+                    random_state=142,
+                    n_jobs=12,
+                    verbose=-1,
+                )
+                cl24.fit(X_h_bnd, y24, sample_weight=w_sh075)
+                self.hurdle_p24_models_["lgb"] = cl24
+
+                cc24 = CatBoostClassifier(
+                    loss_function="Logloss",
+                    iterations=cb_iter,
+                    learning_rate=0.04,
+                    depth=5 if self.is_small_data_ else 6,
+                    l2_leaf_reg=6.0,
+                    random_seed=142,
+                    thread_count=12,
+                    verbose=0,
+                )
+                cc24.fit(X_h_bnd, y24, sample_weight=w_sh075)
+                self.hurdle_p24_models_["cb"] = cc24
+
+            del X_h_bnd
+
+            # 5 Interior Conditional Quantile Regressors (0.05 < dh < 23.8)
+            int_mask = (y_sh05 > 0.05) & (y_sh05 < 23.8)
+            if int_mask.sum() >= 100:
+                idx_int = idx_sh05[int_mask]
+                w_int = w_sh05[int_mask].copy()
+                w_int *= len(w_int) / (w_int.sum() + 1e-12)
+                X_int = dy_prep.iloc[idx_int][self.hurdle_cols_].values.astype(np.float32)
+                y_int = y_all[idx_int]
+                q_est = 140 if self.is_small_data_ else 950
+                q_leaf = 10 if self.is_small_data_ else 70
+                q_leaves = 23 if self.is_small_data_ else 48
+                for alpha in QUANTILE_ALPHAS:
+                    mq = lgb.LGBMRegressor(
+                        objective="quantile",
+                        alpha=alpha,
+                        extra_trees=True,
+                        n_estimators=q_est,
+                        learning_rate=0.028,
+                        num_leaves=q_leaves,
+                        min_child_samples=q_leaf,
+                        subsample=0.80,
+                        subsample_freq=1,
+                        colsample_bytree=0.55,
+                        reg_alpha=1.5,
+                        reg_lambda=4.0,
+                        random_state=42,
+                        n_jobs=12,
+                        verbose=-1,
+                    )
+                    mq.fit(X_int, y_int, sample_weight=w_int)
+                    self.hurdle_q_models_.append(mq)
+                del X_int
+
         gc.collect()
 
-        if not self.use_physics_and_sequence:
+        if not self.use_water_pruning_and_physics:
             return self
 
-        # --- 3. Hourly 6-Minute Wetness GBDTs (+ Hourly CalibratedI5ODE Trajectories!) ---
-        hr_df = ds_cal.get("hourly")
-        self.hourly_models_ = {}
-        if hr_df is not None and len(hr_df) > 0 and "h" in hr_df.columns and hr_df["h"].notna().any():
-            self.hr_merge_cols_ = [c for c in V1_HR_MERGE_COLS if c in dy_prep.columns]
-            hr_full = hr_df.merge(dy_prep[["station_id", "date_j"] + self.hr_merge_cols_], on=["station_id", "date_j"], how="left")
-            self.hr_feat_cols_ = list(dict.fromkeys(
-                [c for c in V1_SEQ_CHANNELS if c in hr_full.columns] + self.hr_merge_cols_
-            ))
-
-            dy_key = pd.MultiIndex.from_arrays([dy_raw["station_id"].values, dy_raw["date_j"].values])
-            hr_key = pd.MultiIndex.from_arrays([hr_full["station_id"].values, hr_full["date_j"].values])
-            hr_to_dy = dy_key.get_indexer(hr_key)
-
-            tr_pos = np.full(len(dy_raw), -1, dtype=np.int32)
-            tr_pos[tr_idx] = np.arange(len(tr_idx), dtype=np.int32)
-            safe_h2d = np.maximum(hr_to_dy, 0)
-            hr_tr_mask = (hr_to_dy >= 0) & hr_full["h"].notna().values & (tr_pos[safe_h2d] >= 0)
-
-            X_hr = hr_full.loc[hr_tr_mask, self.hr_feat_cols_].values.astype(np.float32)
-            p_tr = tr_pos[hr_to_dy[hr_tr_mask]]
-            if self.has_ode_ and ode_tr_dict is not None:
-                h_idx = np.clip(hr_full.loc[hr_tr_mask, "heure"].values.astype(np.int32) - 1, 0, 23)
-                ode_h = np.column_stack([
-                    ode_tr_dict["hourly_q50"][p_tr, h_idx],
-                    ode_tr_dict["hourly_q70"][p_tr, h_idx],
-                    ode_tr_dict["hourly_q30"][p_tr, h_idx],
-                ]).astype(np.float32)
-                X_hr = np.hstack([X_hr, ode_h])
-
-            y_hr = np.clip(hr_full.loc[hr_tr_mask, "h"].values.astype(np.float32), 0.0, 1.0)
-            w_hr = w_tr[p_tr]
-
-            m_hr_xgb = xgb.XGBRegressor(
-                objective="reg:logistic", tree_method="hist",
-                device="cuda" if torch.cuda.is_available() else "cpu",
-                n_estimators=180 if self.is_small_data_ else 850, learning_rate=0.045,
-                max_depth=6 if self.is_small_data_ else 7,
-                min_child_weight=20 if self.is_small_data_ else 100,
-                subsample=0.80, colsample_bytree=0.75, reg_alpha=1.0, reg_lambda=4.0,
-                random_state=42, n_jobs=8,
-            )
-            m_hr_xgb.fit(X_hr, y_hr, sample_weight=w_hr)
-            self.hourly_models_["hr_xgb"] = m_hr_xgb
-
-            m_hr_lgb = lgb.LGBMRegressor(
-                objective="xentropy", n_estimators=180 if self.is_small_data_ else 750,
-                learning_rate=0.05, num_leaves=31 if self.is_small_data_ else 63,
-                colsample_bytree=0.75, subsample=0.80, subsample_freq=1,
-                min_child_samples=30 if self.is_small_data_ else 150,
-                reg_alpha=1.0, reg_lambda=3.0, random_state=42, n_jobs=8, verbose=-1,
-            )
-            m_hr_lgb.fit(X_hr, y_hr, sample_weight=w_hr)
-            self.hourly_models_["hr_lgbm"] = m_hr_lgb
-
-            del hr_full, X_hr, y_hr, w_hr
-        ds_cal["hourly"] = None
-        del ode_tr_dict
-        gc.collect()
-
-        # --- 4. Three-Family Spatially-Regularized 48h & 72h PyTorch GPU Sequence Models ---
-        # Dual-stream bagging: 1 Raw-RH seed (2023/2024 optimal) + 1 Drift-Cal-RH seed (2025/2026 optimal)!
+        # --- C. 5 Pruned 48h Sequence Neural Models (3 Distinct Families + TAP + Boundary Heads) ---
         self.seq_models_ = []
-        if seq72_cal is not None and len(seq72_cal) == len(dy_prep) and len(tr_idx) > 0:
-            self.dl_pure_channels_ = [c for c in V1_SEQ_CHANNELS if c in seq_ch_all]
-            sim2_b = [c for c in F.SIM2_SEQ_BROADCAST_COLS if self.has_sim2_ and c in seq_ch_all]
-            self.dl_sim2_channels_ = self.dl_pure_channels_ + sim2_b
-            self.static_clean_cols_ = [c for c in V1_STATIC_COLS if c in dy_prep.columns] or self.daily_pure_cols_[:20]
-            self.static_sim2_cols_ = self.static_clean_cols_ + [c for c in STATIC_PURE_SIM2 if self.has_sim2_ and c in dy_prep.columns]
+        if seq48 is not None and len(seq48) == len(dy_prep) and len(idx_v4) > 0:
+            syn_hr_avail = [c for c in SYN.SYNOP_HOURLY_CHANNELS if self.has_synop_ and c in seq_ch_all]
+            syn_st_avail = [c for c in SYNOP_STATIC_COLS if self.has_synop_ and c in dy_prep.columns]
 
-            sx_cal_pure = _align_seq_tensor(seq72_cal[tr_idx], seq_ch_all, self.dl_pure_channels_, 72)
-            sx_cal_sim2 = _align_seq_tensor(seq72_cal[tr_idx], seq_ch_all, self.dl_sim2_channels_, 72) if sim2_b else None
-            st_cal_pure = dy_prep.iloc[tr_idx][self.static_clean_cols_].values.astype(np.float32)
-            st_cal_sim2 = dy_prep.iloc[tr_idx][self.static_sim2_cols_].values.astype(np.float32) if sim2_b else None
-            syh_tr = seq_yh[tr_idx] if seq_yh is not None else None
-            del ds_cal, seq72_cal, dy_prep, dy_raw, seq_yh
-            gc.collect()
+            ch_pruned_pure = [c for c in PRUNED_SEQ_CHANNELS if c in seq_ch_all]
+            ch_pruned_syn = ch_pruned_pure + syn_hr_avail
+            ch_pruned_et4_syn = ch_pruned_pure + [c for c in WATER_ET4_CHANNELS if c in seq_ch_all] + syn_hr_avail
 
-            # Load raw-RH stream (rh_cal_alpha=0.0) ONLY when full dataset (2-seed dual-stream bagging!)
-            sx_raw_pure = sx_raw_sim2 = st_raw_pure = st_raw_sim2 = None
-            if not self.is_small_data_:
-                ds_raw = F.load_dataset(
-                    train_dir, use_physics=True, return_hourly=False, return_sequences=True,
-                    external_dir=external_dir, use_external_data=self.has_sim2_,
-                    seq_window=72, rh_cal_alpha=0.0,
-                )
-                dy_r_prep = F.add_era_columns(ds_raw["daily"], is_predict=False)
-                r_ch = list(ds_raw["seq_channels"])
-                sx_raw_pure = _align_seq_tensor(ds_raw["seq_x"][tr_idx], r_ch, self.dl_pure_channels_, 72)
-                sx_raw_sim2 = _align_seq_tensor(ds_raw["seq_x"][tr_idx], r_ch, self.dl_sim2_channels_, 72) if sim2_b else None
-                st_raw_pure = dy_r_prep.iloc[tr_idx][self.static_clean_cols_].values.astype(np.float32)
-                st_raw_sim2 = dy_r_prep.iloc[tr_idx][self.static_sim2_cols_].values.astype(np.float32) if sim2_b else None
-                del ds_raw, dy_r_prep
-                gc.collect()
+            st_pruned_pure = [c for c in PRUNED_STATIC_COLS if c in dy_prep.columns] or self.daily_pure_cols_[:20]
+            st_pruned_syn = st_pruned_pure + syn_st_avail
+            st_pruned_et4_syn = st_pruned_syn + [c for c in WATER_ET4_STATIC_COLS if c in dy_prep.columns]
 
+            nn_epochs = 4 if self.is_small_data_ else 11
+            nn_bs = 64 if self.is_small_data_ else 384
             nn_hidden = 64 if self.is_small_data_ else 128
-            # (key, arch, win, use_sim2, use_tap, epochs, lr, wd, drop, [(stream, seed), ...])
+
+            # (key, arch, seq_channels, static_cols, weight_mode, seed)
             dl_specs = [
-                ("conv_bigru_notap",   "conv_bigru",     48, False, False, 5 if self.is_small_data_ else 10, 1.5e-3, 4.5e-3, 0.25,
-                 [("cal", 42)] if self.is_small_data_ else [("raw", 42), ("cal", 1042)]),
-                ("conv_bigru_tap",     "conv_bigru",     48, False, True,  5 if self.is_small_data_ else 11, 1.4e-3, 4.5e-3, 0.25,
-                 [("cal", 142)] if self.is_small_data_ else [("raw", 142), ("cal", 1142)]),
-                ("se_conv_bilstm_tap", "se_conv_bilstm", 48, False, True,  5 if self.is_small_data_ else 11, 1.4e-3, 4.5e-3, 0.25,
-                 [("cal", 242)] if self.is_small_data_ else [("raw", 242), ("cal", 1242)]),
-                ("tcn_attn_48h_tap",   "tcn_attn",       48, False, True,  6 if self.is_small_data_ else 14, 1.2e-3, 3.5e-3, 0.22,
-                 [("cal", 342)] if self.is_small_data_ else [("raw", 342), ("cal", 1342)]),
-                ("tcn_attn_72h_tap",   "tcn_attn",       72, False, True,  6 if self.is_small_data_ else 12, 1.2e-3, 4.0e-3, 0.24,
-                 [("cal", 442)] if self.is_small_data_ else [("raw", 442), ("cal", 1442)]),
+                ("bigru_prun_syn_v4qc",   "conv_bigru",     ch_pruned_syn,     st_pruned_syn,     "v4qc", 2026),
+                ("bigru_w1_et4_syn",      "conv_bigru",     ch_pruned_et4_syn, st_pruned_et4_syn, "v4qc", 1042),
+                ("bigru_prun_pure_sh1",   "conv_bigru",     ch_pruned_pure,    st_pruned_pure,    "sh1",  42),
+                ("tcn_attn_prun_syn_sh1", "tcn_attn",       ch_pruned_syn,     st_pruned_syn,     "sh1",  42),
+                ("sebilstm_prun_syn_v4qc","se_conv_bilstm", ch_pruned_syn,     st_pruned_syn,     "v4qc", 2026),
             ]
-            if sx_cal_sim2 is not None:
-                dl_specs.append(
-                    ("tcn_attn_72h_tap_sim2", "tcn_attn", 72, True, True, 6 if self.is_small_data_ else 12, 1.2e-3, 4.0e-3, 0.24,
-                     [("cal", 542)] if self.is_small_data_ else [("raw", 542), ("cal", 1542)])
+
+            for key, arch, ch_list, st_list, w_mode, sd in dl_specs:
+                tr_i, tr_w = (idx_sh1, w_sh1) if w_mode == "sh1" else (idx_v4, w_v4)
+                sx_tr = _align_seq_tensor(seq48[tr_i], seq_ch_all, ch_list, window=48)
+                st_tr = dy_prep.iloc[tr_i][st_list].values.astype(np.float32)
+                syh_tr = seq_yh[tr_i] if seq_yh is not None else None
+
+                net, scaler, _ = NN.train_sequence_model(
+                    arch=arch,
+                    seq_tr=sx_tr,
+                    st_tr=st_tr,
+                    y_dh_tr=y_all[tr_i],
+                    y_h_tr=syh_tr,
+                    w_tr=tr_w,
+                    epochs=nn_epochs,
+                    batch_size=nn_bs,
+                    lr=1.5e-3,
+                    weight_decay=4.5e-3,
+                    hidden=nn_hidden,
+                    dropout=0.25,
+                    hourly_loss_weight=0.35,
+                    noise_std=0.02,
+                    use_tap_head=True,
+                    boundary_loss_weight=0.12 if self.use_bayes_hurdle else 0.0,
+                    seed=sd,
                 )
+                self.seq_models_.append({
+                    "key": key,
+                    "arch": arch,
+                    "channels": list(ch_list),
+                    "static_cols": list(st_list),
+                    "model": net.cpu(),
+                    "scaler": scaler,
+                })
+                del sx_tr, st_tr
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
-            for key, arch, win, use_s2, use_tap, ep, lr_v, wd_v, dr, stream_seeds in dl_specs:
-                for stream, sd in stream_seeds:
-                    if stream == "raw" and sx_raw_pure is not None:
-                        sx_src = sx_raw_sim2 if use_s2 else sx_raw_pure
-                        st_src = st_raw_sim2 if use_s2 else st_raw_pure
-                    else:
-                        sx_src = sx_cal_sim2 if use_s2 else sx_cal_pure
-                        st_src = st_cal_sim2 if use_s2 else st_cal_pure
-                    net, scaler, _ = NN.train_sequence_model(
-                        arch=arch,
-                        seq_tr=sx_src[:, :win, :],
-                        st_tr=st_src,
-                        y_dh_tr=y_tr,
-                        y_h_tr=syh_tr,
-                        w_tr=w_tr,
-                        epochs=ep,
-                        batch_size=256,
-                        lr=lr_v,
-                        weight_decay=wd_v,
-                        hidden=nn_hidden,
-                        dropout=dr,
-                        hourly_loss_weight=0.35,
-                        noise_std=0.02,
-                        use_tap_head=use_tap,
-                        boundary_loss_weight=0.12 if (use_tap and self.use_bayes_hurdle) else 0.0,
-                        seed=sd,
-                    )
-                    self.seq_models_.append({
-                        "key": key,
-                        "arch": arch,
-                        "window": win,
-                        "use_sim2": use_s2,
-                        "use_tap": use_tap,
-                        "stream": stream,
-                        "model": net.cpu(),
-                        "scaler": scaler,
-                    })
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
-
-            del sx_cal_pure, sx_cal_sim2, st_cal_pure, st_cal_sim2
-            del sx_raw_pure, sx_raw_sim2, st_raw_pure, st_raw_sim2
-            gc.collect()
-
+        del ds, seq48, seq_yh, dy_prep, dy_raw
+        gc.collect()
         return self
 
     def predict(self, test_dir: str, external_dir: Optional[str] = None) -> pd.DataFrame:
-        need_hourly = self.use_physics_and_sequence and (
-            bool(self.hourly_models_) or bool(self.seq_models_) or self.has_ode_
-        )
-        ds_cal = F.load_dataset(
+        ds = F.load_dataset(
             test_dir,
-            use_physics=self.use_physics_and_sequence,
-            return_hourly=need_hourly,
-            return_sequences=need_hourly,
+            use_physics=self.use_water_pruning_and_physics,
+            return_hourly=False,
+            return_sequences=self.use_water_pruning_and_physics and bool(self.seq_models_),
             external_dir=external_dir,
-            use_external_data=self.use_sim2_reanalysis and self.has_sim2_,
-            seq_window=72,
-            rh_cal_alpha=RH_CAL_ALPHA if self.use_physics_and_sequence else 0.0,
+            use_external_data=False,
+            use_synop_obs=self.use_synop_obs and self.has_synop_,
+            synop_core_wmos=self.synop_core_wmos_,
+            seq_window=48,
+            rh_cal_alpha=RH_CAL_ALPHA if self.use_water_pruning_and_physics else 0.0,
         )
-        dy_raw = ds_cal["daily"]
+        dy_raw = ds["daily"]
         dy_prep = self._prepare_daily_frame(dy_raw, test_dir, is_predict=True)
-        seq72_cal = ds_cal.get("seq_x")
-        cur_ch_cal = list(ds_cal.get("seq_channels", []))
+        seq48 = ds.get("seq_x")
+        cur_ch = list(ds.get("seq_channels", []))
 
-        # 0. Compute 14-Param CalibratedI5ODE features strictly from test weather inputs
-        ode_te_dict: Optional[Dict[str, np.ndarray]] = None
-        if self.has_ode_ and self.ode_model_ is not None and seq72_cal is not None and len(seq72_cal) == len(dy_raw):
-            ode_te_dict = ODE.predict_inrae_i5_ode(self.ode_model_, seq72_cal[:, :48, :], cur_ch_cal)
-            for oc in ODE_DAILY_COLS:
-                dy_prep[oc] = ode_te_dict[oc]
-
-        needed_daily = sorted(set(self.daily_pure_cols_ + self.daily_sim2_cols_))
-        missing_daily = [c for c in needed_daily if c not in dy_prep.columns]
-        if missing_daily:
+        # Defensively ensure all expected daily/static columns exist (even if SYNOP is absent at predict time)
+        needed_cols = set(self.daily_pure_cols_) | set(self.hurdle_cols_)
+        for entry in self.seq_models_:
+            needed_cols.update(entry["static_cols"])
+        missing_cols = [c for c in sorted(needed_cols) if c not in dy_prep.columns]
+        if missing_cols:
             dy_prep = pd.concat(
-                [dy_prep, pd.DataFrame(np.nan, index=dy_prep.index, columns=missing_daily)],
+                [dy_prep, pd.DataFrame(np.nan, index=dy_prep.index, columns=missing_cols)],
                 axis=1,
             )
 
-        X_te_pure = dy_prep[self.daily_pure_cols_]
+        # 1. Daily Modern-CART GBDT predictions
+        X_te_pure = dy_prep[self.daily_pure_cols_].values.astype(np.float32)
         comp_preds: Dict[str, np.ndarray] = {}
+        for name, m in self.daily_models_.items():
+            comp_preds[name] = np.clip(m.predict(X_te_pure), 0.0, 24.0).astype(np.float64)
+        fallback_p = 0.55 * comp_preds["lgbm_et_pure"] + 0.45 * comp_preds["catboost_pure"]
 
-        # 1. Daily L1 GBDT predictions
-        for name, m_list in self.daily_models_.items():
-            if name == "xgb_l1":
-                X_in = X_te_pure.values.astype(np.float32)
-                p = np.mean([np.clip(m.predict(X_in), 0.0, 24.0) for m in m_list], axis=0)
-            else:
-                p = np.mean([np.clip(m.predict(X_te_pure), 0.0, 24.0) for m in m_list], axis=0)
-            comp_preds[name] = p.astype(np.float64)
-
-        if self.daily_sim2_models_:
-            X_te_sim2 = dy_prep[self.daily_sim2_cols_]
-            for name, m_list in self.daily_sim2_models_.items():
-                comp_preds[name] = np.mean([np.clip(m.predict(X_te_sim2), 0.0, 24.0) for m in m_list], axis=0).astype(np.float64)
-
-        fallback_p = 0.40 * comp_preds["lgbm_et"] + 0.30 * comp_preds["lgbm"] + 0.15 * comp_preds["xgb_l1"] + 0.15 * comp_preds["catboost"]
-
-        # GBDT Bayes Hurdle boundary probabilities
-        gbdt_p0: Optional[np.ndarray] = None
-        gbdt_p24: Optional[np.ndarray] = None
-        if self.use_bayes_hurdle and self.hurdle_p0_models_:
-            X_f = X_te_pure.values.astype(np.float32)
-            p0_lgb = self.hurdle_p0_models_["lgb"].predict_proba(X_te_pure)[:, 1] if "lgb" in self.hurdle_p0_models_ else None
-            p0_cb = self.hurdle_p0_models_["cb"].predict_proba(X_f)[:, 1] if "cb" in self.hurdle_p0_models_ else None
-            if p0_lgb is not None and p0_cb is not None:
-                gbdt_p0 = 0.45 * p0_lgb + 0.55 * p0_cb
-            else:
-                gbdt_p0 = p0_lgb if p0_lgb is not None else p0_cb
-        if self.use_bayes_hurdle and self.hurdle_p24_models_:
-            X_f = X_te_pure.values.astype(np.float32)
-            p24_lgb = self.hurdle_p24_models_["lgb"].predict_proba(X_te_pure)[:, 1] if "lgb" in self.hurdle_p24_models_ else None
-            p24_cb = self.hurdle_p24_models_["cb"].predict_proba(X_f)[:, 1] if "cb" in self.hurdle_p24_models_ else None
-            if p24_lgb is not None and p24_cb is not None:
-                gbdt_p24 = 0.45 * p24_lgb + 0.55 * p24_cb
-            else:
-                gbdt_p24 = p24_lgb if p24_lgb is not None else p24_cb
-
-        if not self.use_physics_and_sequence:
-            names = ["lgbm_et", "lgbm", "xgb_l1", "catboost"]
-            W = np.array([0.40, 0.30, 0.15, 0.15], dtype=np.float64)
-            mat = np.column_stack([comp_preds[k] for k in names])
-            p_final = np.clip(0.5 * (mat @ W + _weighted_median_rows(mat, W)), 0.0, 24.0)
-            if self.use_bayes_hurdle and gbdt_p0 is not None:
-                p_final = np.where(gbdt_p0 >= 0.50, 0.0, p_final)
-            if self.use_bayes_hurdle and gbdt_p24 is not None:
-                p_final = np.where(gbdt_p24 >= 0.50, 24.0, p_final)
-            return pd.DataFrame({
-                "station_id": dy_raw["station_id"].astype(str).values,
-                "date": dy_raw["date_j"].astype(str).values,
-                "dh": p_final.astype(np.float64),
-            })
-
-        # 2. Hourly 6-min GBDTs (+ Hourly ODE trajectories)
-        hr_df = ds_cal.get("hourly")
-        if self.hourly_models_ and hr_df is not None and len(hr_df) > 0:
-            avail_merge = [c for c in self.hr_merge_cols_ if c in dy_prep.columns]
-            hr_full = hr_df.merge(dy_prep[["station_id", "date_j"] + avail_merge], on=["station_id", "date_j"], how="left")
-            missing_hr = [c for c in self.hr_feat_cols_ if c not in hr_full.columns]
-            if missing_hr:
-                hr_full = pd.concat(
-                    [hr_full, pd.DataFrame(np.nan, index=hr_full.index, columns=missing_hr)],
-                    axis=1,
-                )
-            dy_key = pd.MultiIndex.from_arrays([dy_raw["station_id"].values, dy_raw["date_j"].values])
-            hr_key = pd.MultiIndex.from_arrays([hr_full["station_id"].values, hr_full["date_j"].values])
-            hr_to_dy = dy_key.get_indexer(hr_key)
-            valid_hr = hr_to_dy >= 0
-
-            X_hr = hr_full.loc[valid_hr, self.hr_feat_cols_].values.astype(np.float32)
-            if self.has_ode_ and ode_te_dict is not None:
-                d_idx = hr_to_dy[valid_hr]
-                h_idx = np.clip(hr_full.loc[valid_hr, "heure"].values.astype(np.int32) - 1, 0, 23)
-                ode_h = np.column_stack([
-                    ode_te_dict["hourly_q50"][d_idx, h_idx],
-                    ode_te_dict["hourly_q70"][d_idx, h_idx],
-                    ode_te_dict["hourly_q30"][d_idx, h_idx],
-                ]).astype(np.float32)
-                X_hr = np.hstack([X_hr, ode_h])
-
-            for name, m_hr in self.hourly_models_.items():
-                p_day = fallback_p.copy()
-                p_h = np.clip(m_hr.predict(X_hr), 0.0, 1.0)
-                s_df = pd.DataFrame({"dy_idx": hr_to_dy[valid_hr], "p": p_h}).groupby("dy_idx")["p"].agg(["sum", "count"])
-                p_day[s_df.index.values] = np.clip(s_df["sum"].values * (24.0 / np.maximum(s_df["count"].values, 1.0)), 0.0, 24.0)
-                comp_preds[name] = p_day
-            del hr_full, X_hr
-
-        # 3. Three-Family PyTorch GPU Sequence Predictions (dual raw-RH & drift-cal-RH streams!)
+        # 2. 5 Pruned 48h Sequence Neural Model predictions (+ TAP boundary probabilities)
         dl_p0_list: List[np.ndarray] = []
         dl_p24_list: List[np.ndarray] = []
-        if self.seq_models_ and seq72_cal is not None and len(seq72_cal) == len(dy_raw):
-            for col in set(self.static_clean_cols_ + self.static_sim2_cols_):
-                if col not in dy_prep.columns:
-                    dy_prep[col] = np.nan
-            st_cal_pure = dy_prep[self.static_clean_cols_].values.astype(np.float32)
-            st_cal_sim2 = dy_prep[self.static_sim2_cols_].values.astype(np.float32)
-
-            need_raw = any(e.get("stream") == "raw" for e in self.seq_models_)
-            seq72_raw = cur_ch_raw = st_raw_pure = st_raw_sim2 = None
-            if need_raw:
-                ds_raw = F.load_dataset(
-                    test_dir, use_physics=True, return_hourly=False, return_sequences=True,
-                    external_dir=external_dir, use_external_data=self.use_sim2_reanalysis and self.has_sim2_,
-                    seq_window=72, rh_cal_alpha=0.0,
-                )
-                dy_r_prep = F.add_era_columns(ds_raw["daily"], is_predict=True)
-                for col in set(self.static_clean_cols_ + self.static_sim2_cols_):
-                    if col not in dy_r_prep.columns:
-                        dy_r_prep[col] = np.nan
-                seq72_raw = ds_raw["seq_x"]
-                cur_ch_raw = list(ds_raw["seq_channels"])
-                st_raw_pure = dy_r_prep[self.static_clean_cols_].values.astype(np.float32)
-                st_raw_sim2 = dy_r_prep[self.static_sim2_cols_].values.astype(np.float32)
-                del ds_raw, dy_r_prep
-
-            key_preds: Dict[str, List[np.ndarray]] = {}
+        if self.seq_models_ and seq48 is not None and len(seq48) == len(dy_raw):
             for entry in self.seq_models_:
-                use_raw = (entry.get("stream") == "raw") and (seq72_raw is not None)
-                src_seq = seq72_raw if use_raw else seq72_cal
-                src_ch = cur_ch_raw if use_raw else cur_ch_cal
-                exp_ch = self.dl_sim2_channels_ if entry["use_sim2"] else self.dl_pure_channels_
-                sx_te = _align_seq_tensor(src_seq, src_ch, exp_ch, entry["window"])
-                if use_raw:
-                    st_te = st_raw_sim2 if entry["use_sim2"] else st_raw_pure
-                else:
-                    st_te = st_cal_sim2 if entry["use_sim2"] else st_cal_pure
+                sx_te = _align_seq_tensor(seq48, cur_ch, entry["channels"], window=48)
+                st_te = dy_prep[entry["static_cols"]].values.astype(np.float32)
                 p_dh, _, bp0, bp24 = NN.predict_sequence_with_boundary(entry["model"], entry["scaler"], sx_te, st_te)
                 entry["model"] = entry["model"].cpu()
-                key_preds.setdefault(entry["key"], []).append(p_dh)
+                comp_preds[entry["key"]] = np.clip(p_dh, 0.0, 24.0).astype(np.float64)
                 if bp0 is not None:
-                    dl_p0_list.append(bp0)
-                    dl_p24_list.append(bp24)
-            for k, plist in key_preds.items():
-                comp_preds[k] = np.mean(plist, axis=0).astype(np.float64)
+                    dl_p0_list.append(bp0.astype(np.float64))
+                    dl_p24_list.append(bp24.astype(np.float64))
 
-        # CV-validated v4 Ensemble Weights (42% Multi-Res GBDTs / 58% 3-Family Bagged Sequence DL, c=1.0)
-        weight_spec = {
-            "lgbm_et": 0.08,
-            "lgbm_et_sim2": 0.07,
-            "lgbm": 0.09,
-            "catboost": 0.04,
-            "xgb_l1": 0.06,
-            "hr_xgb": 0.04,
-            "hr_lgbm": 0.04,
-            "conv_bigru_notap": 0.11,
-            "conv_bigru_tap": 0.11,
-            "se_conv_bilstm_tap": 0.10,
-            "tcn_attn_48h_tap": 0.11,
-            "tcn_attn_72h_tap": 0.08,
-            "tcn_attn_72h_tap_sim2": 0.07,
-        }
-        # Preserve exact 42/58 GBDT/DL balance if SIM2 is disabled or external_dir=None
-        if "lgbm_et_sim2" not in comp_preds and "lgbm_et" in comp_preds:
-            weight_spec["lgbm_et"] += weight_spec["lgbm_et_sim2"]
-        if "tcn_attn_72h_tap_sim2" not in comp_preds and "tcn_attn_72h_tap" in comp_preds:
-            weight_spec["tcn_attn_72h_tap"] += weight_spec["tcn_attn_72h_tap_sim2"]
+        # 3. Clean CV-validated Weighted Mean across active models
+        if self.use_water_pruning_and_physics:
+            active = [k for k in ENSEMBLE_WEIGHTS if k in comp_preds]
+            w_vec = np.array([ENSEMBLE_WEIGHTS[k] for k in active], dtype=np.float64)
+        else:
+            active = [k for k in ("lgbm_et_pure", "catboost_pure") if k in comp_preds]
+            w_vec = np.array([0.55 if k == "lgbm_et_pure" else 0.45 for k in active], dtype=np.float64)
+        w_vec /= w_vec.sum()
+        mat = np.column_stack([comp_preds[k] for k in active])
+        p_final = np.clip(np.nan_to_num(mat @ w_vec, nan=float(np.nanmedian(fallback_p))), 0.0, 24.0)
 
-        active_names = [k for k in weight_spec if k in comp_preds]
-        W = np.array([weight_spec[k] for k in active_names], dtype=np.float64)
-        W /= W.sum()
-        mat = np.column_stack([comp_preds[k] for k in active_names])
+        # 4. Exact 5-Quantile Continuous Bayes-Optimal [0, 24] L1 Hurdle Calibration
+        if self.use_bayes_hurdle and (self.hurdle_p0_models_ or dl_p0_list):
+            X_te_h = dy_prep[self.hurdle_cols_].values.astype(np.float32)
 
-        # L1-robust 50/50 Weighted Mean + Weighted Median aggregation
-        p_final = 0.5 * (mat @ W + _weighted_median_rows(mat, W))
-        p_final = np.clip(np.nan_to_num(p_final, nan=float(np.nanmedian(fallback_p))), 0.0, 24.0)
+            gbdt_p0 = None
+            if self.hurdle_p0_models_:
+                ps = [m.predict_proba(X_te_h)[:, 1] for m in self.hurdle_p0_models_.values()]
+                gbdt_p0 = np.mean(ps, axis=0).astype(np.float64)
 
-        # Threshold-Free Joint (GBDT + Sequence-DL) Bayes-Optimal [0, 24] L1 Hurdle (P >= 0.50)
-        if self.use_bayes_hurdle and not self.is_small_data_:
+            gbdt_p24 = None
+            if self.hurdle_p24_models_:
+                ps = [m.predict_proba(X_te_h)[:, 1] for m in self.hurdle_p24_models_.values()]
+                gbdt_p24 = np.mean(ps, axis=0).astype(np.float64)
+
             dl_p0 = np.mean(dl_p0_list, axis=0) if dl_p0_list else None
             dl_p24 = np.mean(dl_p24_list, axis=0) if dl_p24_list else None
-            if gbdt_p0 is not None and dl_p0 is not None:
-                j_p0 = 0.55 * gbdt_p0 + 0.45 * dl_p0
-            else:
-                j_p0 = gbdt_p0 if gbdt_p0 is not None else dl_p0
-            if gbdt_p24 is not None and dl_p24 is not None:
-                j_p24 = 0.55 * gbdt_p24 + 0.45 * dl_p24
-            else:
-                j_p24 = gbdt_p24 if gbdt_p24 is not None else dl_p24
 
-            if j_p0 is not None:
-                p_final = np.where(j_p0 >= 0.50, 0.0, p_final)
-            if j_p24 is not None:
-                p_final = np.where(j_p24 >= 0.50, 24.0, p_final)
+            if gbdt_p0 is not None and dl_p0 is not None:
+                p0 = 0.50 * gbdt_p0 + 0.50 * dl_p0
+            else:
+                p0 = gbdt_p0 if gbdt_p0 is not None else (dl_p0 if dl_p0 is not None else np.zeros(len(p_final)))
+
+            if gbdt_p24 is not None and dl_p24 is not None:
+                p24 = 0.50 * gbdt_p24 + 0.50 * dl_p24
+            else:
+                p24 = gbdt_p24 if gbdt_p24 is not None else (dl_p24 if dl_p24 is not None else np.zeros(len(p_final)))
+
+            if len(self.hurdle_q_models_) == len(QUANTILE_ALPHAS):
+                q_mat = np.column_stack([np.clip(mq.predict(X_te_h), 0.0, 24.0) for mq in self.hurdle_q_models_])
+                q_mat = np.sort(q_mat, axis=1)  # Enforce exact quantile monotonicity
+                alphas = np.asarray(QUANTILE_ALPHAS, dtype=np.float64)
+                tau_star = np.clip((0.50 - p0) / np.maximum(1.0 - p0 - p24, 1e-4), 0.0, 1.0)
+                q_shift = _interp_quantiles(q_mat, alphas, tau_star) - _interp_quantiles(
+                    q_mat, alphas, np.full_like(tau_star, 0.50)
+                )
+                p_int = np.clip(p_final + BAYES_SHIFT_SCALE * q_shift, 0.0, 24.0)
+            else:
+                p_int = p_final
+
+            p_final = np.where(p0 >= 0.50, 0.0, np.where(p24 >= 0.50, 24.0, p_int))
+            p_final = np.clip(p_final, 0.0, 24.0)
 
         return pd.DataFrame({
             "station_id": dy_raw["station_id"].astype(str).values,

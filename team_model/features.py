@@ -12,15 +12,21 @@ All transformations are strictly leakage-free:
 import glob
 import os
 import warnings
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy.special import erf
 
 try:
     import external_loader as EXT
 except ImportError:
     EXT = None
+
+try:
+    import synop_loader as SYN
+except ImportError:
+    SYN = None
 
 SIM2_SEQ_BROADCAST_COLS = [
     "sim_net_lw_mean",
@@ -105,6 +111,7 @@ HOURLY_PHYSICS_CHANNELS = [
     "u_cal", "dpd_grass_cal",
     "hyst_grs", "hyst_air", "hyst_rh",
     "le_pm", "pm_film", "cart_z1", "rain_decay", "rad_dew_rate", "frost_wet", "hrs_since_sunrise",
+    "vpd_grass", "dew_flux", "wb_dew", "wb_rain",
     "dt_1h", "du_1h", "di5_1h", "ddpd_1h",
     "rr_3h", "rr_6h", "rr_12h", "u_mean_3h", "dpd_g_min_3h", "pm_sum_3h",
     "hr_sin", "hr_cos", "doy_sin", "doy_cos", "is_night", "daylength", "altitude",
@@ -384,7 +391,7 @@ def clean_and_enrich_station_hourly(
         -15.0, 15.0,
     )
     cart_z2 = np.clip(
-        0.7921 * np.sqrt(t_pos) + 0.0046 * rh - 2.3889 * ws - 0.0390 * t * ws + 1.0613 * ws * dpd_air - 37.0,
+        0.7921 * np.sqrt(t_pos) + 0.0046 * (rh ** 2) - 2.3889 * ws - 0.0390 * t * ws + 1.0613 * ws * dpd_air - 37.0,
         -15.0, 15.0,
     )
     cart_wet = (
@@ -397,7 +404,12 @@ def clean_and_enrich_station_hourly(
     rad_dew_rate = np.maximum(0.0, -rad_cool) * np.maximum(0.0, 1.5 - dpd_grass) * np.exp(-0.30 * ws)
     frost_wet = ((i5 <= 0.5) & ((rh >= 85.0) | (dpd_grass <= 1.0))).astype(np.float32)
 
-    # Stateful hourly hysteresis (Climatologie 2024 & Meteo-France Toulouse), signed-LE film & rain-decay memory
+    # Exact leaf-level saturation vapor pressure & SMLW separated dew/rain films
+    es_grass = 0.6108 * np.exp((17.27 * i5) / (i5 + 237.3))
+    vpd_grass = es_grass - ea
+    dew_flux = np.maximum(0.0, -vpd_grass) * (0.25 + 0.6 * np.sqrt(ws + 0.05)) * np.exp(-0.20 * np.maximum(ws - 0.8, 0.0))
+
+    # Stateful hourly hysteresis (Climatologie 2024 & Meteo-France Toulouse), NaN-safe signed-LE film & SMLW films
     n_h = len(df)
     gap_v = gap.values
     hyst_grs = np.empty(n_h, dtype=np.float32)
@@ -405,20 +417,27 @@ def clean_and_enrich_station_hourly(
     hyst_rh = np.empty(n_h, dtype=np.float32)
     hyst_grs_cal = np.empty(n_h, dtype=np.float32)
     pm_film = np.empty(n_h, dtype=np.float32)
+    wb_dew = np.empty(n_h, dtype=np.float32)
+    wb_rain = np.empty(n_h, dtype=np.float32)
     rain_decay = np.empty(n_h, dtype=np.float32)
     hrs_since_rain = np.empty(n_h, dtype=np.float32)
 
-    sg = sa = sr = sgc = wf = rd = 0.0
+    sg = sa = sr = sgc = wf = wd = wr = rd = 0.0
     hsr = 72.0
     for i in range(n_h):
         if gap_v[i]:
-            sg = sa = sr = sgc = wf = rd = 0.0
+            sg = sa = sr = sgc = wf = wd = wr = rd = 0.0
             hsr = 72.0
-        rri = rr[i]
+        rri = rr[i] if np.isfinite(rr[i]) else 0.0
+        lei = le_pm[i] if np.isfinite(le_pm[i]) else 0.0
+        pmi = pm_dry[i] if np.isfinite(pm_dry[i]) else 0.1
+        vg = vpd_grass[i] if np.isfinite(vpd_grass[i]) else 0.2
+        dfx = dew_flux[i] if np.isfinite(dew_flux[i]) else 0.0
+        dg = dpd_grass[i] if np.isfinite(dpd_grass[i]) else 2.0
         # 1. Grass DPD hysteresis (1.0C onset / 3.5C cessation)
-        if rri > 0.0 or dpd_grass[i] <= 1.0:
+        if rri > 0.0 or dg <= 1.0:
             sg = 1.0
-        elif dpd_grass[i] >= 3.5:
+        elif dg >= 3.5:
             sg = 0.0
         hyst_grs[i] = sg
         # 2. Air DPD hysteresis (1.5C onset / 4.0C cessation; Climatologie 2024)
@@ -439,15 +458,30 @@ def clean_and_enrich_station_hourly(
         elif dpd_grass_cal[i] >= 3.5:
             sgc = 0.0
         hyst_grs_cal[i] = sgc
-        # 5. Signed Penman-Monteith water film [0, 0.6 mm] normalized to [0, 1]
-        wf = wf + 0.35 * (rri if rri < 2.0 else 2.0) - le_pm[i]
+        # 5. NaN-safe signed Penman-Monteith water film [0, 0.6 mm] normalized to [0, 1]
+        wf = wf + 0.35 * (rri if rri < 2.0 else 2.0) - lei
         if wf < 0.0:
             wf = 0.0
         elif wf > 0.6:
             wf = 0.6
         pm_film[i] = wf / 0.6
-        # 6. Continuous rain-memory decay & hours since rain
-        ev_k = le_pm[i] if le_pm[i] > 0.0 else 0.0
+        # 6. SMLW separated dew-only & rain-only water films
+        ev_d = (pmi if pmi > 0.0 else 0.0) * 0.45 + (vg if vg > 0.0 else 0.0) * 0.12
+        wd = wd + dfx * 0.85 + (0.8 - dg if dg < 0.8 else 0.0) * 0.08 - ev_d
+        if wd < 0.0:
+            wd = 0.0
+        elif wd > 1.0:
+            wd = 1.0
+        wb_dew[i] = wd
+        ev_r = (pmi if pmi > 0.0 else 0.0) * 0.38 + (vg if vg > 0.0 else 0.0) * 0.08
+        wr = wr + 0.55 * (rri if rri < 3.0 else 3.0) - ev_r
+        if wr < 0.0:
+            wr = 0.0
+        elif wr > 1.0:
+            wr = 1.0
+        wb_rain[i] = wr
+        # 7. Continuous rain-memory decay & hours since rain
+        ev_k = lei if lei > 0.0 else 0.0
         rd = rd * np.exp(-0.10 * (1.0 + 3.0 * ev_k))
         if rri > 0.0:
             add_r = rri if rri < 3.0 else 3.0
@@ -472,6 +506,10 @@ def clean_and_enrich_station_hourly(
     df["pm_dry"] = pm_dry.astype(np.float32)
     df["le_pm"] = le_pm.astype(np.float32)
     df["pm_film"] = pm_film
+    df["vpd_grass"] = vpd_grass.astype(np.float32)
+    df["dew_flux"] = dew_flux.astype(np.float32)
+    df["wb_dew"] = wb_dew
+    df["wb_rain"] = wb_rain
     df["cart_z1"] = cart_z1.astype(np.float32)
     df["cart_wet"] = cart_wet
     df["hyst_grs"] = hyst_grs
@@ -579,6 +617,10 @@ def aggregate_station_hourly_to_daily(hr: pd.DataFrame, use_physics: bool = True
             "hrs_since_rain": ["min", "mean"],
             "rad_dew_rate": ["sum", "max"],
             "frost_wet": ["sum"],
+            "vpd_grass": ["mean", "min"],
+            "dew_flux": ["sum", "max"],
+            "wb_dew": ["sum"],
+            "wb_rain": ["sum"],
         })
 
     out = g.agg(agg_dict)
@@ -635,6 +677,10 @@ def aggregate_station_hourly_to_daily(hr: pd.DataFrame, use_physics: bool = True
         thresh_df["h_hrs_dew_or_rain"] = ((hr_rr > 0.0) | (dpd_g <= 1.0) | (hr_u >= 90)).astype(np.float32)
         thresh_df["h_hrs_rad_dew"] = ((hr_rg <= 2.0) & (rc_v <= -1.0) & (dpd_g <= 1.5)).astype(np.float32)
         thresh_df["h_hrs_wb_std_005"] = (wb1 >= 0.05).astype(np.float32)
+        thresh_df["h_hrs_vpd_grass_neg"] = (hr["vpd_grass"].values <= 0.0).astype(np.float32)
+        thresh_df["h_hrs_vpd_grass_005"] = (hr["vpd_grass"].values <= 0.05).astype(np.float32)
+        thresh_df["h_wb_dew_wet"] = (hr["wb_dew"].values >= 0.05).astype(np.float32)
+        thresh_df["h_wb_rain_wet"] = (hr["wb_rain"].values >= 0.05).astype(np.float32)
         thresh_df["h_hrs_wb_std_015"] = (wb1 >= 0.15).astype(np.float32)
         thresh_df["h_hrs_wb_sens_005"] = (wb2 >= 0.05).astype(np.float32)
         thresh_df["h_hrs_wb_cons_005"] = (wb3 >= 0.05).astype(np.float32)
@@ -840,6 +886,37 @@ def build_station_daily_features(
         df["d_irrx_is_morn"] = ((df["irrx"] > 0) & (df["irrx"] <= 12)).astype(np.float32)
         df["d_irrx_is_eve"] = (df["irrx"] >= 18).astype(np.float32)
 
+        # Wang et al. (2019) Eq. 2 CART z2 (corrected rh**2), daytime i5 drift calibration & SMLW/ETPP ratios
+        tm_p = np.maximum(df["tm"].fillna(10.0).values, 0.0)
+        tn_p = np.maximum(df["tn"].fillna(5.0).values, 0.0)
+        um_v = df["um"].fillna(75.0).clip(1.0, 100.0).values
+        ux_v = df["ux"].fillna(90.0).clip(1.0, 100.0).values
+        v_v = df["v"].fillna(1.5).values
+        ws_n = np.where(df["p1_night_ws_mean"].notna(), df["p1_night_ws_mean"].values, v_v) if "p1_night_ws_mean" in df.columns else v_v
+        dpd_m = df["d_dpd_mean"].fillna(3.0).values
+        dpd_n = np.where(df["p1_night_dpd_air_mean"].notna(), df["p1_night_dpd_air_mean"].values, dpd_m) if "p1_night_dpd_air_mean" in df.columns else dpd_m
+        df["new_cart_z2_day"] = np.clip(
+            0.7921 * np.sqrt(tm_p) + 0.0046 * (um_v ** 2) - 2.3889 * v_v - 0.0390 * tm_p * v_v + 1.0613 * v_v * dpd_m - 37.0,
+            -20.0, 20.0,
+        ).astype(np.float32)
+        df["new_cart_z2_night"] = np.clip(
+            0.7921 * np.sqrt(tn_p) + 0.0046 * (ux_v ** 2) - 2.3889 * ws_n - 0.0390 * tn_p * ws_n + 1.0613 * ws_n * dpd_n - 37.0,
+            -20.0, 20.0,
+        ).astype(np.float32)
+
+        i5_day_diff = df["i5m"] - df["tm"]
+        i5_max_diff = df["i5x"] - df["tx"]
+        sy_med_i5m = i5_day_diff.groupby(df["year"]).transform("median")
+        sy_med_i5x = i5_max_diff.groupby(df["year"]).transform("median")
+        df["new_i5m_cal"] = (df["i5m"] + 0.65 * (0.95 - sy_med_i5m).clip(-1.5, 2.0)).astype(np.float32)
+        df["new_i5x_cal"] = (df["i5x"] + 0.65 * (4.00 - sy_med_i5x).clip(-3.0, 4.0)).astype(np.float32)
+        df["new_i5m_minus_tm_anom"] = (i5_day_diff - sy_med_i5m).astype(np.float32)
+        df["new_i5x_minus_tx_anom"] = (i5_max_diff - sy_med_i5x).astype(np.float32)
+        if "h_wb_dew_sum" in df.columns and "h_wb_rain_sum" in df.columns:
+            df["new_dew_to_etpp"] = (df["h_wb_dew_sum"].fillna(0.0) / (df["etpp"].clip(lower=0.0).fillna(1.0) + 0.3)).astype(np.float32)
+            df["new_rain_to_etpp"] = (df["h_wb_rain_sum"].fillna(0.0) / (df["etpp"].clip(lower=0.0).fillna(1.0) + 0.3)).astype(np.float32)
+            df["new_dew_share"] = (df["h_wb_dew_sum"].fillna(0.0) / (df["h_wb_dew_sum"].fillna(0.0) + df["h_wb_rain_sum"].fillna(0.0) + 0.2)).astype(np.float32)
+
     # --- Strictly Causal Multi-Day Carryover & Antecedent Soil/Boundary-Layer Memory ---
     # Respect gaps (>2 days between consecutive rows, e.g., 2023->2025 or 2024->2026)
     day_gap = df["date_dt"].diff().dt.days.fillna(1) > 2
@@ -1002,19 +1079,23 @@ def build_sequences_for_station(
     return seq_x, seq_y_h
 
 
+def _norm_cdf(x: np.ndarray) -> np.ndarray:
+    return 0.5 * (1.0 + erf(x / np.sqrt(2.0)))
+
+
 def apply_per_year_rh_calibration(
     hr_raw: pd.DataFrame,
     dy_raw: pd.DataFrame,
-    alpha: float = 0.45,
-    ref_q95: float = 99.5,
-    prior_n: float = 30.0,
+    alpha: float = 0.75,
+    max_sc: float = 1.06,
+    sigma_u: float = 1.6,
+    recal_counters: bool = True,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Strictly unsupervised damped per-(station, year) multiplicative RH drift calibration.
+    """Strictly unsupervised hybrid per-(station, year) multiplicative RH drift calibration + u9/u8 recalibration.
 
-    Corrects the 2023-2026 INRAE network-wide capacitive hygrometer gain drift using ONLY
-    heavy rainy nighttime hours (`rr >= 0.5 & rg <= 2.0`) per (station_id, year) with
-    empirical-Bayes shrinkage toward `ref_q95=99.5`. Uses ZERO target labels and ZERO external
-    data, leaves raw sub-hourly `u8`/`u9` counters untouched, and scales continuous RH cleanly.
+    Combines rainy-night hourly RH (q95 -> 99.4%) and rainy-day daily max RH (rr>=2mm, q95 -> 99.75%)
+    with empirical-Bayes shrinkage per (station_id, year), then analytically recalibrates sub-hourly
+    u9/u8/u4 threshold counters via Gaussian CDF shift. Uses ZERO target labels and ZERO external data.
     """
     if alpha <= 0.0 or hr_raw is None or len(hr_raw) == 0 or "u" not in hr_raw.columns:
         return hr_raw, dy_raw
@@ -1023,31 +1104,63 @@ def apply_per_year_rh_calibration(
     yr_h = hr["date_j"].astype(str).str[:4].astype(int).values
     yr_d = dy["date_j"].astype(str).str[:4].astype(int).values
 
-    rr = hr["rr"].fillna(0.0).values if "rr" in hr.columns else np.zeros(len(hr))
-    rg = hr["rg"].fillna(0.0).values if "rg" in hr.columns else np.zeros(len(hr))
-    u = hr["u"].values.astype(np.float64)
-    rn = (rr >= 0.5) & (rg <= 2.0) & np.isfinite(u)
+    rr_h = hr["rr"].fillna(0.0).values if "rr" in hr.columns else np.zeros(len(hr))
+    rg_h = hr["rg"].fillna(0.0).values if "rg" in hr.columns else np.zeros(len(hr))
+    u_raw = hr["u"].clip(1.0, 100.0).values.astype(np.float64)
+    rr_d = dy["rr"].fillna(0.0).values if "rr" in dy.columns else np.zeros(len(dy))
+    ux_d = dy["ux"].clip(1.0, 100.0).values.astype(np.float64) if "ux" in dy.columns else np.full(len(dy), np.nan)
 
     scale_by_yr: Dict[int, float] = {}
     for y in np.unique(yr_h):
-        m = rn & (yr_h == y)
-        n_m = int(m.sum())
-        if n_m >= 10:
-            q95 = float(np.clip(np.quantile(u[m], 0.95), 92.0, 100.0))
-            q95_s = (n_m * q95 + prior_n * ref_q95) / (n_m + prior_n)
-            raw_sc = ref_q95 / q95_s
-            damped_sc = 1.0 + alpha * (raw_sc - 1.0)
-            scale_by_yr[int(y)] = float(np.clip(damped_sc, 0.995, 1.035))
-        else:
-            scale_by_yr[int(y)] = 1.0
+        m1 = (rr_h >= 0.5) & (rg_h <= 2.0) & np.isfinite(u_raw) & (yr_h == y)
+        m2 = (rr_d >= 2.0) & np.isfinite(ux_d) & (yr_d == y)
+        n1, n2 = int(m1.sum()), int(m2.sum())
+        q1 = float(np.clip(np.quantile(u_raw[m1], 0.95), 90.0, 100.0)) if n1 >= 10 else 99.4
+        q2 = float(np.clip(np.quantile(ux_d[m2], 0.95), 90.0, 100.0)) if n2 >= 8 else 99.75
+        s1 = (n1 * (99.4 / q1) + 25.0 * 1.0) / (n1 + 25.0)
+        s2 = (n2 * (99.75 / q2) + 12.0 * 1.0) / (n2 + 12.0)
+        raw_sc = 0.50 * s1 + 0.50 * s2
+        scale_by_yr[int(y)] = float(np.clip(1.0 + alpha * (raw_sc - 1.0), 0.995, max_sc))
 
     sc_h = np.array([scale_by_yr.get(int(y), 1.0) for y in yr_h], dtype=np.float64)
-    hr["u"] = np.where(np.isfinite(u), np.clip(u * sc_h, 1.0, 100.0), np.nan).astype(np.float32)
+    u_new = np.where(np.isfinite(u_raw), np.clip(u_raw * sc_h, 1.0, 100.0), np.nan)
+    hr["u"] = u_new.astype(np.float32)
 
     sc_d = np.array([scale_by_yr.get(int(y), 1.0) for y in yr_d], dtype=np.float64)
     for col in ["um", "ux", "un"]:
         if col in dy.columns:
             dy[col] = np.clip(dy[col].values * sc_d, 1.0, 100.0).astype(np.float32)
+
+    if recal_counters and "u9" in hr.columns and "u8" in hr.columns:
+        u_r_safe = np.nan_to_num(u_raw, nan=75.0)
+        u_n_safe = np.nan_to_num(u_new, nan=75.0)
+        d_p90 = _norm_cdf((u_n_safe - 90.0) / sigma_u) - _norm_cdf((u_r_safe - 90.0) / sigma_u)
+        d_p80 = _norm_cdf((u_n_safe - 80.0) / sigma_u) - _norm_cdf((u_r_safe - 80.0) / sigma_u)
+        d_p40 = _norm_cdf((40.0 - u_n_safe) / sigma_u) - _norm_cdf((40.0 - u_r_safe) / sigma_u)
+
+        old_u9 = hr["u9"].fillna(0.0).values.astype(np.float64)
+        old_u8 = hr["u8"].fillna(0.0).values.astype(np.float64)
+        old_ge80 = np.clip(old_u8 + old_u9, 0.0, 1.0)
+        new_u9 = np.clip(old_u9 + d_p90, 0.0, 1.0)
+        new_ge80 = np.clip(old_ge80 + d_p80, new_u9, 1.0)
+        new_u8 = np.clip(new_ge80 - new_u9, 0.0, 1.0)
+        hr["u9"] = np.where(hr["u9"].notna(), new_u9, np.nan).astype(np.float32)
+        hr["u8"] = np.where(hr["u8"].notna(), new_u8, np.nan).astype(np.float32)
+
+        tmp_d = pd.DataFrame({
+            "date_j": hr["date_j"].values,
+            "du9": new_u9 - old_u9,
+            "dge80": new_ge80 - old_ge80,
+            "du4": d_p40,
+        }).groupby("date_j", sort=False).sum()
+        dy = dy.merge(tmp_d, on="date_j", how="left")
+        if "u9" in dy.columns:
+            dy["u9"] = np.clip(dy["u9"] + dy["du9"].fillna(0.0), 0.0, 24.0).astype(np.float32)
+        if "u8" in dy.columns and "u9" in dy.columns:
+            dy["u8"] = np.clip(dy["u8"] + dy["dge80"].fillna(0.0), dy["u9"], 24.0).astype(np.float32)
+        if "u4" in dy.columns:
+            dy["u4"] = np.clip(dy["u4"] + dy["du4"].fillna(0.0), 0.0, 24.0).astype(np.float32)
+        dy = dy.drop(columns=["du9", "dge80", "du4"])
     return hr, dy
 
 
@@ -1059,11 +1172,14 @@ def load_dataset(
     station_filter: Optional[List[str]] = None,
     external_dir: Optional[str] = None,
     use_external_data: bool = False,
-    seq_window: int = 72,
+    use_synop_obs: bool = False,
+    synop_core_wmos: Optional[Set[int]] = None,
+    seq_window: int = 48,
     rh_cal_alpha: float = 0.0,
 ) -> Dict[str, object]:
-    """Load daily + hourly files from `folder` (train_dir or test_dir), optionally enrich
-    with raw Météo-France SIM2/SAFRAN external data, and engineer all tabular + sequence features.
+    """Load daily + hourly files from `folder` (train_dir or test_dir) with strict per-(station, year)
+    isolation (zero cross-year leakage!), optionally enrich with Météo-France SYNOP CORE40 and/or SIM2,
+    and engineer all tabular + sequence features.
     """
     st_df = _read_stations(folder)
     st_meta = st_df.set_index("station_id")[["altitude", "longitude", "latitude"]].to_dict("index")
@@ -1075,8 +1191,9 @@ def load_dataset(
 
     daily_parts = []
     hourly_parts = []
-    hr_by_station: Dict[str, Optional[pd.DataFrame]] = {}
-    station_order: List[str] = []
+    hr_by_sy: Dict[Tuple[str, int], Optional[pd.DataFrame]] = {}
+    sy_order: List[Tuple[str, int]] = []
+    station_set: Set[str] = set()
 
     for fpath in daily_files:
         sid = os.path.splitext(os.path.basename(fpath))[0]
@@ -1086,30 +1203,43 @@ def load_dataset(
         alt = float(meta["altitude"])
         lat = float(meta["latitude"])
 
-        dy_st = pd.read_csv(fpath, dtype={"station_id": str})
-        dy_st["station_id"] = dy_st["station_id"].astype(str)
+        dy_full = pd.read_csv(fpath, dtype={"station_id": str})
+        dy_full["station_id"] = dy_full["station_id"].astype(str)
+        dy_full["_yr"] = dy_full["date_j"].astype(str).str[:4].astype(int)
 
         hpath = os.path.join(folder, "hourly", f"{sid}.csv")
         if os.path.exists(hpath):
-            hr_raw = pd.read_csv(hpath, dtype={"station_id": str})
-            hr_raw["station_id"] = hr_raw["station_id"].astype(str)
-            if use_physics and rh_cal_alpha > 0.0:
-                hr_raw, dy_st = apply_per_year_rh_calibration(hr_raw, dy_st, alpha=rh_cal_alpha)
-            hr_st = clean_and_enrich_station_hourly(hr_raw, altitude=alt, latitude=lat, use_physics=use_physics)
+            hr_full = pd.read_csv(hpath, dtype={"station_id": str})
+            hr_full["station_id"] = hr_full["station_id"].astype(str)
+            hr_full["_yr"] = hr_full["date_j"].astype(str).str[:4].astype(int)
         else:
-            hr_st = None
+            hr_full = None
 
-        dy_feat = build_station_daily_features(dy_st, hr_st, altitude=alt, latitude=lat, use_physics=use_physics)
-        daily_parts.append(dy_feat)
-        station_order.append(sid)
+        station_set.add(sid)
+        for yr in sorted(dy_full["_yr"].unique()):
+            dy_y = dy_full[dy_full["_yr"] == yr].drop(columns=["_yr"]).reset_index(drop=True)
+            if hr_full is not None:
+                hr_y = hr_full[hr_full["_yr"] == yr].drop(columns=["_yr"]).reset_index(drop=True)
+                if len(hr_y) > 0:
+                    if use_physics and rh_cal_alpha > 0.0:
+                        hr_y, dy_y = apply_per_year_rh_calibration(hr_y, dy_y, alpha=rh_cal_alpha)
+                    hr_st = clean_and_enrich_station_hourly(hr_y, altitude=alt, latitude=lat, use_physics=use_physics)
+                else:
+                    hr_st = None
+            else:
+                hr_st = None
 
-        if return_hourly and hr_st is not None:
-            keep_h = ["station_id", "date_j", "heure"] + (["h"] if "h" in hr_st.columns else []) + seq_channels
-            keep_h = [c for c in dict.fromkeys(keep_h) if c in hr_st.columns]
-            hourly_parts.append(hr_st[keep_h])
+            dy_feat = build_station_daily_features(dy_y, hr_st, altitude=alt, latitude=lat, use_physics=use_physics)
+            daily_parts.append(dy_feat)
+            sy_order.append((sid, int(yr)))
 
-        if return_sequences:
-            hr_by_station[sid] = hr_st
+            if return_hourly and hr_st is not None:
+                keep_h = ["station_id", "date_j", "heure"] + (["h"] if "h" in hr_st.columns else []) + seq_channels
+                keep_h = [c for c in dict.fromkeys(keep_h) if c in hr_st.columns]
+                hourly_parts.append(hr_st[keep_h])
+
+            if return_sequences:
+                hr_by_sy[(sid, int(yr))] = hr_st
 
     daily_all = pd.concat(daily_parts, ignore_index=True).copy()
     meta_extra = pd.DataFrame({
@@ -1119,28 +1249,41 @@ def load_dataset(
     }, index=daily_all.index)
     daily_all = pd.concat([daily_all, meta_extra], axis=1)
 
-    # Optional Météo-France SIM2 / SAFRAN external data merge (strictly only stations & years in `folder`!)
+    st_sub = st_df[st_df["station_id"].isin(station_set)]
+    req_years = sorted(daily_all["year"].unique().tolist())
+
+    # Optional Météo-France SIM2 / SAFRAN external data merge
     has_sim2 = False
     if use_external_data and external_dir is not None and EXT is not None:
-        st_sub = st_df[st_df["station_id"].isin(set(station_order))]
-        sim_df = EXT.load_sim2_for_stations(external_dir, st_sub, daily_all["year"].unique())
+        sim_df = EXT.load_sim2_for_stations(external_dir, st_sub, req_years)
         if sim_df is not None and len(sim_df) > 0:
             daily_all = daily_all.merge(sim_df, on=["station_id", "date_j"], how="left")
             daily_all = EXT.add_sim2_derived_features(daily_all)
             has_sim2 = True
 
-    # Build sequence tensors AFTER SIM2 merge so daily SIM2 radiative/soil/microclimate features
-    # can be broadcast cleanly across every hour of [day t-1, day t, day t+1]!
+    # Optional Météo-France 3-hourly WMO SYNOP CORE40 merge (daily + 6ch hourly-interpolated)
+    has_synop = False
+    syn_hr_map: Dict[Tuple[str, int], Tuple[np.ndarray, np.ndarray]] = {}
+    if use_synop_obs and external_dir is not None and SYN is not None:
+        syn_df, syn_hr_map = SYN.load_synop_daily_and_hourly(
+            external_dir, st_sub, req_years, core_wmos=synop_core_wmos, k_nearest=6
+        )
+        if syn_df is not None and len(syn_df) > 0:
+            daily_all = daily_all.merge(syn_df, on=["station_id", "date_j"], how="left")
+            daily_all = SYN.add_synop_derived_features(daily_all)
+            has_synop = True
+
     b_cols = [c for c in SIM2_SEQ_BROADCAST_COLS if has_sim2 and c in daily_all.columns]
-    full_seq_channels = seq_channels + b_cols
+    syn_hr_cols = list(SYN.SYNOP_HOURLY_CHANNELS) if (has_synop and SYN is not None) else []
+    full_seq_channels = seq_channels + b_cols + syn_hr_cols
 
     seq_x_parts = []
     seq_yh_parts = []
     if return_sequences:
-        # Preserve exact station_order / row alignment with daily_all!
-        for sid in station_order:
-            dy_s = daily_all[daily_all["station_id"] == sid]
-            hr_s = hr_by_station.get(sid)
+        # Preserve exact (station_id, year) row alignment with daily_all!
+        for sid, yr in sy_order:
+            dy_s = daily_all[(daily_all["station_id"] == sid) & (daily_all["year"] == yr)]
+            hr_s = hr_by_sy.get((sid, yr))
             sx, syh = build_sequences_for_station(
                 hr_s,
                 dy_s["date_j"].values,
@@ -1149,6 +1292,25 @@ def load_dataset(
                 daily_broadcast_df=dy_s if b_cols else None,
                 broadcast_cols=b_cols,
             )
+            if syn_hr_cols:
+                n_d = len(dy_s)
+                syn_seq = np.zeros((n_d, seq_window, len(syn_hr_cols)), dtype=np.float32)
+                if (sid, yr) in syn_hr_map:
+                    dates_yr, arr24 = syn_hr_map[(sid, yr)]
+                    dmap = {dstr: arr24[i] for i, dstr in enumerate(dates_yr)}
+                    dt_idx = pd.to_datetime(dy_s["date_j"].values)
+                    prev_d = (dt_idx - pd.Timedelta(days=1)).strftime("%Y-%m-%d").values
+                    next_d = (dt_idx + pd.Timedelta(days=1)).strftime("%Y-%m-%d").values
+                    for i, (dc, dp, dn) in enumerate(zip(dy_s["date_j"].values, prev_d, next_d)):
+                        cur = dmap.get(dc)
+                        prv = dmap.get(dp)
+                        if cur is not None:
+                            syn_seq[i, 24:48, :] = cur
+                            syn_seq[i, 0:24, :] = prv if prv is not None else cur
+                            if seq_window == 72:
+                                nxt = dmap.get(dn)
+                                syn_seq[i, 48:72, :] = nxt if nxt is not None else cur
+                sx = np.concatenate([sx, syn_seq], axis=2)
             seq_x_parts.append(sx)
             if syh is not None:
                 seq_yh_parts.append(syh)
@@ -1157,12 +1319,13 @@ def load_dataset(
         "daily": daily_all,
         "seq_channels": full_seq_channels,
         "has_sim2": has_sim2,
+        "has_synop": has_synop,
     }
     if return_hourly:
         result["hourly"] = pd.concat(hourly_parts, ignore_index=True) if hourly_parts else pd.DataFrame()
     if return_sequences:
         result["seq_x"] = np.concatenate(seq_x_parts, axis=0) if seq_x_parts else np.zeros((0, seq_window, len(full_seq_channels)), dtype=np.float32)
-        result["seq_y_h"] = np.concatenate(seq_yh_parts, axis=0) if len(seq_yh_parts) == len(station_order) and seq_yh_parts else None
+        result["seq_y_h"] = np.concatenate(seq_yh_parts, axis=0) if len(seq_yh_parts) == len(sy_order) and seq_yh_parts else None
     return result
 
 
@@ -1267,6 +1430,52 @@ def compute_regime_weights_and_mask(
     if w.sum() > 0:
         w *= len(w) / w.sum()
     return keep, w.astype(np.float32)
+
+
+def compute_soft_health_weights_and_mask(
+    df: pd.DataFrame,
+    use_regime_cleaning: bool = True,
+    clim_power: float = 1.0,
+    soft_health_power: float = 1.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Return (row_indices, sample_weights) with strictly training-only per-(station, year) sensor
+    health weighting (`SoftHealthV1`) + hardware era recency + equal climate-zone balancing (c=1.0).
+    """
+    keep, _ = compute_regime_weights_and_mask(
+        df, use_regime_cleaning=use_regime_cleaning, clim_power=clim_power, extra_attenuated_qc=False
+    )
+    sub = df.loc[keep].copy()
+    w = np.ones(len(sub), dtype=np.float64)
+    if not use_regime_cleaning:
+        return np.flatnonzero(keep.values), w.astype(np.float32)
+
+    if sub["year"].nunique() >= 3 and (sub["year"] >= 2019).any():
+        yr = sub["year"].values
+        w *= np.where(yr >= 2019, 1.0, np.where(yr == 2018, 0.55, 0.25))
+
+    if soft_health_power > 0.0 and len(sub) >= 2000:
+        ref_col = "h_wb_std_sum" if "h_wb_std_sum" in sub.columns else "u9"
+        hw_arr = np.ones(len(sub), dtype=np.float64)
+        for (_, _), g in sub.groupby(["station_id", "year"], sort=False):
+            if len(g) < 60:
+                continue
+            c = g["dh"].corr(g[ref_col])
+            c = 0.0 if pd.isna(c) else float(c)
+            rm = g["rr"].fillna(0.0) >= 3.0
+            rz = float((g.loc[rm, "dh"] < 0.5).mean()) if rm.sum() >= 10 else 0.0
+            hw = np.clip((c - 0.25) / 0.35, 0.0, 1.0) * np.clip(1.0 - max(0.0, rz - 0.15) * 2.5, 0.1, 1.0)
+            hw_arr[sub.index.get_indexer(g.index)] = hw ** soft_health_power
+        w *= hw_arr
+
+    if clim_power > 0.0 and sub["climate"].nunique() >= 4 and (sub["climate"] != "Other").all():
+        n_st = sub.groupby("climate")["station_id"].transform("nunique").values.astype(np.float64)
+        w *= (1.0 / np.maximum(n_st, 1.0)) ** clim_power
+
+    keep_nz = w > 1e-6
+    pos_all = np.flatnonzero(keep.values)[keep_nz]
+    w = w[keep_nz]
+    w *= len(w) / (w.sum() + 1e-12)
+    return pos_all, w.astype(np.float32)
 
 
 def get_daily_feature_columns(df: pd.DataFrame, include_era: bool = False) -> List[str]:

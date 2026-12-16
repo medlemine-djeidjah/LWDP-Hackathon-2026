@@ -1,6 +1,6 @@
 # INRAE / IMT Mines Alès Leaf Wetness Duration Hackathon 2026 — Progress Report
 
-*Last updated: 2026-12-15 23:55 CET | Team: GOATS | Workspace: `/home/medlemine/Documents/Projects/LWDP`*
+*Last updated: 2026-12-16 15:35 CET | Team: GOATS | Workspace: `/home/medlemine/Documents/Projects/LWDP`*
 
 ---
 
@@ -14,7 +14,8 @@
 | **v1 (Best LB so far)** | **2.51597** *(was #1, now #3)* | 2.7426 (2.7152) | 2.4806 (2.3294) | 2.6116 (2.5223) | **Pure INRAE (zero external data)**, `c=1.0` climate balancing, **45% GBDTs / 55% DL** (`ConvBiGRU` + `TCN_Attn`, 48h, `ep=22`, `drop=0.18`), 50/50 Mean+WMed+Snap | [submission_v1_2.51597.csv](file:///home/medlemine/Documents/Projects/LWDP/artifacts/submission_v1_2.51597.csv) |
 | **v2** | **2.516** *(~tie with v1)* | 2.7177 (2.6939) | 2.4599 (2.3204) | 2.5888 (2.5072) | + **Météo-France SIM2** (8×8 km daily), `c=1.0`, **34% GBDTs / 66% DL** (`ConvBiGRU` 48h Clean+SIM2, `TCN_Attn` 72h+48h, `ep=10–12`, `drop=0.25`) | [submission_v2_cv2.5888.csv](file:///home/medlemine/Documents/Projects/LWDP/artifacts/submission_v2_cv2.5888.csv) |
 | **v3** | **2.52563** *(+0.010 worse)* | 2.7021 (2.6887) | 2.4386 (2.3006) | 2.5703 (2.4946) | + **94-Dept Météo-France `BASE/HOR` Calibrated-ODE Pre-Training** (157 stations) + SIM2 + **gentle `c=0.25` climate weighting**, **32% GBDTs / 68% DL** | [submission_v3_cv2.569.csv](file:///home/medlemine/Documents/Projects/LWDP/artifacts/submission_v3_cv2.569.csv) |
-| **v4 (Ready for Kaggle!)** | *pending upload* | **2.6967 (2.6782)** *(pre-RH-cal; LGBM_ET dropped another −0.021 h after RH-cal!)* | **2.4550 (2.3063)** | **2.5758 (2.4922)** *(strict `c=1.0`!)* | **Strict `c=1.0`** + **Damped `alpha=0.45` Per-(Station,Year) RH Drift Calibration** + **14-Param `CalibratedI5ODE`** + **42% GBDTs / 58% 3-Family Bagged TAP DL** (`ConvBiGRU`, `SEConvBiLSTM`, `TCN_Attn` 48h/72h, dual raw+cal streams) + SIM2 + **Joint `(GBDT+DL)` Bayes-Optimal `[0, 24]` Hurdle (`P ≥ 0.50`)** | [submission_v4.csv](file:///home/medlemine/Documents/Projects/LWDP/artifacts/submission_v4.csv) |
+| **v4 (#2 Public LB)** | **2.43323** *(#2, 0.00131 behind #1)* | 2.6967 (2.6782) | 2.4550 (2.3063) | 2.5758 (2.4922) | **16 models**, strict `c=1.0`, `alpha=0.45` RH drift cal, 14-Param `CalibratedI5ODE`, 42% GBDT / 58% 3-Family TAP DL + SIM2 (1.6 GB) + Hard Joint Hurdle | [submission_v4.csv](file:///home/medlemine/Documents/Projects/LWDP/artifacts/submission_v4.csv) |
+| **v5 Water-Lean (#1 Public LB!)** | **2.38249** *(#1, **−0.05074 h** vs v4!)* | **2.6223 (2.5964)** *(CLN: 2.3745)* | **2.4297 (2.2968)** *(CLN: 2.3954)* | **2.5260 (2.4466)** *(**−0.0498 h** vs v4!)* | **ONLY 7 models** (**2.3× faster**, `12.90 min` RTX 4070 / `~43 min` T4), **ZERO SIM2**, Wang et al. (*Water* 2019) NN pruning (`41→36ch`, `57→38 static`) + corrected Eq.2 `cart_z2 (RH²)` + SMLW dew/rain + Hybrid `alpha=0.75` RH/u9 cal + **Météo-France `SYNOP CORE40` (120 MB)** + **5-Quantile Continuous Bayes Hurdle ($\tau^*$)** | [submission_v5_water_lean.csv](file:///home/medlemine/Documents/Projects/LWDP/artifacts/submission_v5_water_lean.csv) |
 
 > **Key Strategic Takeaway**: Under strict **`c = 1.0`** equal climate-zone balancing (matching the exact 1-station-per-climate Public & Private Kaggle splits), **v4** beats our best Kaggle submission **v1 (`2.6116` / `2.51597` LB)** by **`−0.0358 h` climMAE** (`−0.0459 h` on 2025!) even *before* adding our **2023–2026 network-wide INRAE hygrometer drift fix (`alpha=0.45`)**, which dropped `v4_LGBM_ET` by an additional **`−0.0212 h`** (`2.7051 → 2.6839`) and directly corrects the `-3.5%` RH saturation drift present in **2026** (50% of Kaggle LB).
 
@@ -205,3 +206,65 @@ This 3-point pattern is **gold** — it isolates three concrete hypotheses to te
    - Check **calibrated 14-parameter physical canopy ODE features (`cal_wb_q50/q70/q30` WITH `i5` grass cooling)** directly inside GBDTs & DL — pure physics, zero external distribution mismatch!
    - Add a **3rd distinct sequence architecture** (`BiLSTM` / `1D-ResNet-SE`) + **Hourly CatBoost** for true multi-family diversity.
 4. **Update [LWDP_Experiments.ipynb](file:///home/medlemine/Documents/Projects/LWDP/LWDP_Experiments.ipynb)** with the final verified v1 → v2 → v3 → v4 progression before final code-kit hand-in.
+
+## 9. Differential evolution experiment, 16 December 2026
+
+**The observed gain is small.** On 25,332 labeled station-days from 35 mainland training stations, differential evolution reduced pooled MAE by 0.0048 h against a reconstruction of v4. That leaves a gap of 0.4935 h to 2.0. The official scorer pools all labeled days. The balanced column averages the 14 year-by-climate MAEs equally.
+
+| Experiment | 2023 pooled | 2025 pooled | Both pooled | Balanced |
+|---|---:|---:|---:|---:|
+| New hourly water-film model, initial parameters | 2.8127 | 3.2829 | 3.0482 | 3.1799 |
+| Same model, evolved parameters | 2.6110 | 3.0315 | 2.8215 | 2.9109 |
+| Reconstructed v4 | 2.3092 | 2.6869 | 2.4984 | 2.5824 |
+| 90% reconstructed v4 and 10% evolved water film | 2.3122 | 2.6951 | 2.5039 | 2.5854 |
+| Equal shares of reconstructed v1, v2 and v4 | 2.3043 | 2.6850 | 2.4949 | 2.5786 |
+| **Evolved shares of v1, v2 and v4** | **2.3031** | **2.6834** | **2.4935** | **2.5765** |
+| Separate rain and dry blends with endpoint corrections | 2.3185 | 2.6861 | 2.5025 | 2.5842 |
+
+[The physics benchmark](benchmark_meta_physics.py) evolves nine parameters for dew formation, rain, wind, radiation, frost and drying. Each of five spatial folds uses a fixed sample of 6,000 labeled days in 2019–2022 from the other folds. The weather history resets across year boundaries and gaps. All labeled 2023 and 2025 days remain in validation.
+
+[The blend benchmark](benchmark_metaheuristic.py) uses archived out-of-fold predictions. It fits the blend for each validation block on the other year, excluding the validation station fold, minimizes balanced MAE and averages predictions across three seeds. The archived base models were trained separately and can include labels from the evaluation block when generating calibration inputs. This is an exploratory comparison. A fully nested estimate would require retraining the base models. The v4 cache contains one raw humidity stream per network and lacks row keys. The script reconstructs station/date order and matches the archived pure v4 summary before applying the production blend settings. The resulting proxy differs from the dual-stream submission and from the earlier reported 2.4922 yearly average. The experiment does not establish a gain over that result or on Kaggle. V3 was excluded because of the pretraining split issue in [the audit](LWDP_AUDIT.md).
+
+The blend improved 19 of 35 stations. It improved 80.3% of all 29,160 development panels containing one station per climate with both years kept together. The central 95% of panel MAE changes ranged from −0.0194 to +0.0067 h. These overlapping panels illustrate sensitivity to station selection.
+
+**Limits of reweighting.** Using the labels for a diagnostic, the best fixed convex combination of 43 prediction columns has pooled MAE between 2.493604 and 2.493605. The cross-fitted search uses different weights per validation block and can score slightly below this interval. Even choosing separate weights with full label access for each station, year and rain status gives a minimum between 2.27765 and 2.27768. These bounds apply only to those combinations on these rows. Larger gains would require a different source of predictive information or a more expressive model. Errors above six hours account for 47.5% of the evolved blend's absolute error on 12.1% of days.
+
+Run from the root with the archived v1/v2 out-of-fold CSVs, v4 cache and summary in `artifacts/`. The optional `--candidate` step also requires the three archived full prediction CSVs.
+
+```bash
+.venv/bin/python benchmark_meta_physics.py
+.venv/bin/python benchmark_metaheuristic.py --candidate
+```
+
+Metrics and predictions are in `artifacts/meta_results.json` and `artifacts/meta_oof.csv`. After evaluation, refitting on all development predictions gives 15.44% v1, 31.24% v2 and 53.31% v4. The optional step applies these weights to archived predictions at full precision, runs the official check and writes `artifacts/submission_meta_de.csv`. This experimental file requires the archived predictions to reproduce. The competition kit and root submission remain unchanged.
+
+---
+
+## 10. Phase 5 — Final Shipped v5 Water-Lean 7-Model Champion (16 December 2026)
+
+Inspired directly by **Wang et al. (*Water* 2019, 11(1), 158)**, we replaced the 16-model v4 stack and 1.6 GB SIM2 reanalysis with a **lean 7-model architecture** (`~12.9 min` end-to-end on RTX 4070; `~43 min` on Tesla T4; ZERO SIM2) controlled by **exact 3 boolean flags** in [team_model/model.py](file:///home/medlemine/Documents/Projects/LWDP/team_model/model.py):
+
+1. `use_water_pruning_and_physics=True`:
+   - Wang et al. station-fingerprint pruning for neural networks (`41→36` hourly channels, `57→38` static features).
+   - Strictly per-(station, year)-isolated unsupervised hybrid rainy-night/rainy-day RH drift calibration (`alpha=0.75`, `max_sc=1.06`) + Gaussian CDF recalibration of sub-hourly `u9/u8/u4` counters (`sigma_u=1.6`).
+   - Corrected Wang et al. Eq. 2 `cart_z2 (RH²)`, fixed `pm_film` NaN poisoning (`1.39M` hours recovered), SMLW separated dew/rain canopy physics (`vpd_grass`, `dew_flux`, `wb_dew`, `wb_rain`), and unsupervised daytime `i5` drift calibration.
+   - 80% 3-family 48h TAP sequence neural ensemble (3× `ConvBiGRU` [Pruned+SYNOP `v4QC` 0.17, Pruned+ET4+SYNOP `v4QC` 0.17, Pruned Pure INRAE `SoftHealthV1` 0.16], 1× `DilatedTCNAttn` 0.18, 1× `SEConvBiLSTM` 0.12) + 20% 2-family modern CART daily GBDTs (`LGBM_ET` 0.11, `CatBoost` 0.09).
+2. `use_synop_obs=True` (sole external data source, 120 MB, documented in [team_model/external_data.md](file:///home/medlemine/Documents/Projects/LWDP/team_model/external_data.md)):
+   - Official Météo-France 3-hourly WMO `SYNOP CORE40` (`synop_2015..2026.csv.gz`, zero leaf wetness, `etat_sol` excluded): cloud cover/ceiling (`n, nbas, hbas`), visibility/fog (`vv`), WMO drizzle/fog codes (`ww`), pressure (`pmer, tend24`), airmass DPD -> 6 hourly-interpolated channels + 12 static features (`syd_*` station-year-demeaned differentials only).
+3. `use_bayes_hurdle=True`:
+   - Exact 5-Quantile Continuous Bayes-Optimal `[0, 24]` L1 Hurdle: joint boundary probabilities (`0.50*GBDT + 0.50*DL_TAP`) + interior conditional median shift $\tau^* = \frac{0.5 - p_0}{1 - p_0 - p_{24}}$ across 5 monotonic interior quantile `LGBM_ET` regressors `[0.05, 0.25, 0.50, 0.75, 0.95]` (`scale = 0.25`).
+
+### Strict Per-Year-Isolated 5-Fold × 2-Year CV & 3-Flag Ablation (`c = 1.0`)
+
+| Configuration | Models | T4 Est. | 2025 `climMAE` (`CLN`) | 2023 `climMAE` (`CLN`) | **AVG `climMAE`** | **AVG `allMAE`** | **Δ vs v4** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| v4 Production (`2.43323` Public LB, #2) | 16 | ~110 m | 2.6967 (—) | 2.4550 (—) | 2.5758 | 2.4922 | baseline |
+| v5 Water-Lean (No Wang Pruning, No SYNOP) | 7 | ~40 m | — | — | 2.5680 | 2.4793 | −0.0078 h |
+| v5 Water-Lean (`use_synop_obs=False`) | 7 | ~40 m | — | — | 2.5485 | 2.4645 | −0.0273 h |
+| v5 Water-Lean (`use_bayes_hurdle=False`) | 7 | ~33 m | 2.6360 (2.3870) | 2.4338 (2.4000) | 2.5349 | 2.4533 | −0.0409 h |
+| **v5 Water-Lean Full Champion (All 3 Flags ON)** | **7** | **~43 m** | **2.6223 (2.3745)** | **2.4297 (2.3954)** | **2.5260** | **2.4466** | **−0.0498 h (`−0.0456` pooled!)** |
+
+### Verified Production Run (`generate_submission.py`) & Official Compliance
+- **Runtime**: `11.89 min` fit + `1.00 min` predict = **`12.90 min` total** on RTX 4070 (`2.3×` faster than v4).
+- **Official `data/code_kit/run.py` tests**: ALL 5 sample runs (`default + external`, `external_dir=None`, and each of the 3 flags disabled individually) PASSED with `exit 0`.
+- **Verified Kaggle submission**: [submission.csv](file:///home/medlemine/Documents/Projects/LWDP/submission.csv) & [artifacts/submission_v5_water_lean.csv](file:///home/medlemine/Documents/Projects/LWDP/artifacts/submission_v5_water_lean.csv) — exact `9,898` rows, `0` nulls, `[0.0000, 24.0000]`, passed `code_kit/run.py::check()` on all 37,468 test-folder rows; `corr = 0.98930` vs v4 (`MAD = 0.5968 h`, `+0.1025 h` in 2024, `+0.1311 h` in 2026).

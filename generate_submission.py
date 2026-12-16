@@ -1,16 +1,20 @@
-"""Train the winning v4 Model kit on full training data (2015-2023 + 2025)
+"""Train the Lean 7-Model Water-Paper Champion (v5) on full training data (2015-2023 + 2025)
 under strict c=1.0 equal climate-zone balancing with:
-  - Damped per-(station, year) unsupervised rainy-night RH drift calibration (alpha=0.45)
-  - Fold/train-calibrated 14-parameter 3-Quantile Physical Canopy ODE (CalibratedI5ODE)
-  - Balanced 42% Multi-Resolution GBDTs / 58% 3-Family Bagged Sequence DL (ConvBiGRU,
-    SEConvBiLSTM, DilatedTCNAttn 48h & 72h with TAP heads, dual raw-RH & drift-cal-RH streams)
-  - Météo-France SIM2 / SAFRAN reanalysis diversity
-  - Threshold-free Joint (GBDT + Sequence-DL) Bayes-Optimal [0, 24] L1 Hurdle Calibration
+  - Strictly per-(station, year)-isolated unsupervised Hybrid RH drift calibration (alpha=0.75)
+    + analytical Gaussian CDF u9/u8/u4 sub-hourly counter recalibration
+  - Wang et al. (Water 2019) station-fingerprint NN pruning (41->36ch, 57->38 static) +
+    corrected Eq.2 CART z2 (RH^2) + fixed Penman-Monteith film + SMLW separated dew/rain +
+    unsupervised daytime i5 drift calibration
+  - Official Météo-France 3-hourly WMO SYNOP CORE40 observations (~120 MB, ZERO SIM2, ZERO leaf
+    wetness, `etat_sol` strictly excluded; 6ch hourly-interpolated + 12 daily/static features)
+  - Lean 7-Model Ensemble (80% 3-Family Pruned 48h TAP Sequence DL: 3x ConvBiGRU, 1x DilatedTCNAttn,
+    1x SEConvBiLSTM + 20% 2-Family Modern-CART Daily GBDTs: LGBM_ET + CatBoost)
+  - Exact 5-Quantile Continuous Bayes-Optimal [0, 24] L1 Hurdle Calibration (tau*, scale=0.25)
 
 Outputs:
-  - `artifacts/submission_v4.csv` (verified 9,898-row Kaggle submission)
+  - `artifacts/submission_v5_water_lean.csv` (verified 9,898-row Kaggle submission)
   - `submission.csv` (latest verified 9,898-row Kaggle submission)
-  - `artifacts/predictions_all_53stations_v4.csv` (validated via official code_kit/run.py::check())
+  - `artifacts/predictions_all_53stations_v5_water_lean.csv` (validated via official code_kit/run.py::check())
 """
 import os
 import sys
@@ -30,9 +34,10 @@ DATA_TRAIN = os.path.join(ROOT, "data", "train")
 DATA_TEST = os.path.join(ROOT, "data", "test")
 EXT_DIR = os.path.join(ROOT, "external_data")
 SAMPLE_SUB = os.path.join(ROOT, "data", "sample_submission.csv")
-OUT_ALL = os.path.join(ROOT, "artifacts", "predictions_all_53stations_v4.csv")
-OUT_V4 = os.path.join(ROOT, "artifacts", "submission_v4.csv")
+OUT_ALL = os.path.join(ROOT, "artifacts", "predictions_all_53stations_v5_water_lean.csv")
+OUT_V5 = os.path.join(ROOT, "artifacts", "submission_v5_water_lean.csv")
 OUT_SUB = os.path.join(ROOT, "submission.csv")
+V4_REF = os.path.join(ROOT, "artifacts", "submission_v4.csv")
 V1_REF = os.path.join(ROOT, "artifacts", "submission_v1_2.51597.csv")
 
 
@@ -40,13 +45,13 @@ def main():
     os.makedirs(os.path.dirname(OUT_ALL), exist_ok=True)
     ext_arg = EXT_DIR if os.path.isdir(EXT_DIR) else None
     print("=" * 102)
-    print("TRAINING WINNING v4 MODEL KIT (STRICT c=1.0 + RH DRIFT CAL + CalibratedI5ODE + 3-FAM TAP DL + HURDLE)")
+    print("TRAINING LEAN 7-MODEL WATER-PAPER CHAMPION (v5) | ZERO SIM2 | SYNOP CORE40 | 5-Q BAYES HURDLE")
     print(f"External data dir: {ext_arg}")
     print("=" * 102, flush=True)
 
     model = Model(
-        use_physics_and_sequence=True,
-        use_sim2_reanalysis=True,
+        use_water_pruning_and_physics=True,
+        use_synop_obs=True,
         use_bayes_hurdle=True,
     )
 
@@ -54,10 +59,11 @@ def main():
     model.fit(DATA_TRAIN, external_dir=ext_arg)
     t1 = time.time()
     print(
-        f"\n[FIT] Completed full v4 training in {t1 - t0:.1f} s ({(t1 - t0) / 60.0:.2f} min) "
-        f"| has_sim2={model.has_sim2_} | has_ode={model.has_ode_} "
-        f"| daily_pure={len(model.daily_pure_cols_)} | daily_sim2={len(model.daily_sim2_cols_)} "
-        f"| seq_models={len(model.seq_models_)} | hurdle_p0={list(model.hurdle_p0_models_.keys())}",
+        f"\n[FIT] Completed full v5 Water-Lean training in {t1 - t0:.1f} s ({(t1 - t0) / 60.0:.2f} min) "
+        f"| has_synop={model.has_synop_} | core_wmos={len(model.synop_core_wmos_ or ())} "
+        f"| daily_pure={len(model.daily_pure_cols_)} | hurdle_cols={len(model.hurdle_cols_)} "
+        f"| daily_models={len(model.daily_models_)} | seq_models={len(model.seq_models_)} "
+        f"| hurdle_q={len(model.hurdle_q_models_)}",
         flush=True,
     )
 
@@ -83,14 +89,14 @@ def main():
     assert (sub["dh"] >= 0.0).all() and (sub["dh"] <= 24.0).all(), "Predictions out of [0, 24] bounds!"
 
     sub["dh"] = sub["dh"].round(4)
-    sub.to_csv(OUT_V4, index=False)
+    sub.to_csv(OUT_V5, index=False)
     sub.to_csv(OUT_SUB, index=False)
-    print(f"\n[SUCCESS] Verified Kaggle v4 submission written to:")
-    print(f"          - {OUT_V4}")
+    print("\n[SUCCESS] Verified Kaggle v5 Water-Lean submission written to:")
+    print(f"          - {OUT_V5}")
     print(f"          - {OUT_SUB}")
     print(f"          Rows: {len(sub)} | Nulls: {sub['dh'].isna().sum()} | Min: {sub['dh'].min():.4f} | Max: {sub['dh'].max():.4f}")
 
-    # Detailed sanity distribution & v4 vs v1 (2.51597) diff report
+    # Detailed sanity distribution & v5 vs v4 (2.43323 LB, #2) and v1 (2.51597 LB) diff report
     sub["station_id"] = sub["id"].str.split("_").str[0]
     sub["date"] = sub["id"].str.split("_").str[1]
     sub["year"] = sub["date"].str[:4]
@@ -98,17 +104,18 @@ def main():
     st_meta = pd.read_csv(os.path.join(DATA_TEST, "stations.csv"), dtype={"station_id": str})
     sub = sub.merge(st_meta[["station_id", "name", "altitude"]], on="station_id", how="left")
 
-    if os.path.exists(V1_REF):
-        v1 = pd.read_csv(V1_REF)
-        sub["v1_dh"] = v1["dh"].values
-        sub["diff_v1"] = sub["dh"] - sub["v1_dh"]
-        print(
-            f"\n[DIFF vs v1 (2.51597 LB)] MAD={sub['diff_v1'].abs().mean():.4f} h "
-            f"| Mean shift={sub['diff_v1'].mean():+.4f} h "
-            f"| 2024 shift={sub.loc[sub['year']=='2024', 'diff_v1'].mean():+.4f} h "
-            f"| 2026 shift={sub.loc[sub['year']=='2026', 'diff_v1'].mean():+.4f} h "
-            f"| Corr={sub['dh'].corr(sub['v1_dh']):.5f}"
-        )
+    for tag, ref_path in [("v4 (2.43323 LB #2)", V4_REF), ("v1 (2.51597 LB)", V1_REF)]:
+        if os.path.exists(ref_path):
+            ref = pd.read_csv(ref_path)
+            col_d = f"diff_{tag[:2]}"
+            sub[col_d] = sub["dh"].values - ref["dh"].values
+            print(
+                f"\n[DIFF vs {tag}] MAD={sub[col_d].abs().mean():.4f} h "
+                f"| Mean shift={sub[col_d].mean():+.4f} h "
+                f"| 2024 shift={sub.loc[sub['year']=='2024', col_d].mean():+.4f} h "
+                f"| 2026 shift={sub.loc[sub['year']=='2026', col_d].mean():+.4f} h "
+                f"| Corr={sub['dh'].corr(ref['dh']):.5f}"
+            )
 
     print("\n=== SUBMISSION SUMMARY BY YEAR (14 UNSEEN TEST STATIONS) ===")
     print(
@@ -128,9 +135,9 @@ def main():
         "mean_2024": ("dh", lambda s: s[sub.loc[s.index, "year"] == "2024"].mean()),
         "mean_2026": ("dh", lambda s: s[sub.loc[s.index, "year"] == "2026"].mean()),
     }
-    if "diff_v1" in sub.columns:
-        agg_spec["vs_v1_24"] = ("diff_v1", lambda s: s[sub.loc[s.index, "year"] == "2024"].mean())
-        agg_spec["vs_v1_26"] = ("diff_v1", lambda s: s[sub.loc[s.index, "year"] == "2026"].mean())
+    if "diff_v4" in sub.columns:
+        agg_spec["vs_v4_24"] = ("diff_v4", lambda s: s[sub.loc[s.index, "year"] == "2024"].mean())
+        agg_spec["vs_v4_26"] = ("diff_v4", lambda s: s[sub.loc[s.index, "year"] == "2026"].mean())
     st_sum = sub.groupby(["station_id", "name", "altitude"]).agg(**agg_spec).round(2)
     print(st_sum.to_string())
 
