@@ -1,19 +1,20 @@
-"""Clean, unified V7 sequence neural architectures for INRAE Leaf Wetness Duration Prediction.
+"""Dual-Era 48h sequence neural architectures for INRAE Leaf Wetness Duration Prediction.
 
-Supports three distinct, compact 48h ([day t-1, day t]) hourly-to-daily architectures:
-  - `conv_bigru`:     Multi-scale 1D-CNN (k=3,5,7) + 2-layer BiGRU + FiLM static gating + TAP head.
-  - `se_conv_bilstm`: Squeeze-and-Excitation 1D-CNN + 2-layer BiLSTM + FiLM static gating + TAP head.
-  - `tcn_attn`:       Multi-scale 1D-CNN + 5-block Dilated TCN (d=1..16) + 4-head Self-Attention + FiLM + TAP head.
+Implements two complementary, lightweight 48h ([day t-1, day t]) hourly-to-daily sequence backbones:
+  - `conv_bigru`: Multi-scale 1D-CNN stem (k=3, 5, 7) + 2-layer Bidirectional GRU + FiLM static
+                  conditioning + Temporal Attention Pooling (TAP) daily-L1 & boundary head.
+  - `tcn_attn`:   Multi-scale 1D-CNN stem (k=3, 5, 7) + 5-block Dilated Residual TCN (d=1, 2, 4, 8, 16;
+                  receptive field 63 h) + 4-head Self-Attention + FiLM static conditioning + TAP head.
 
-Key V7 architectural contribution (`dual_era=True`):
-  Multi-task hardware-generation transfer across the 2018 INRAE sensor switchover (old resistive grid
-  2015-2017 vs modern dielectric PHYTOS-31 2019+). A single shared meteorological encoder feeds two
-  sensor-specific output heads (`mod` for PHYTOS-31, `old` for resistive, soft 0.5/0.5 mix during the
-  2018 staggered rollout). At inference time, strictly the modern PHYTOS-31 head is evaluated.
+Multi-task hardware-generation transfer (`dual_era=True`):
+  Models the 2018 INRAE AgroClim sensor switchover (historical resistive grid 2015-2017 vs modern
+  dielectric PHYTOS-31 2019+). A shared meteorological encoder feeds two sensor-specific output
+  branches (`mod` for PHYTOS-31, `old` for resistive, with a 0.5/0.5 soft blend during the 2018
+  transition year). At inference time (`2024` and `2026`), strictly the modern PHYTOS-31 head is queried.
 
 Hardware compatibility:
-  Automatically selects native BF16 on Ampere/Ada+ GPUs (RTX 4070/A100), FP16 + GradScaler on Turing
-  GPUs (Tesla T4, SM 7.5), and FP32 on CPU.
+  Automatically uses native BF16 mixed precision on Ampere/Ada+ GPUs (SM >= 8.0), FP16 + GradScaler
+  on Turing GPUs (e.g. Tesla T4, SM 7.5), and FP32 on CPU.
 """
 from typing import Dict, Optional, Tuple
 
@@ -24,6 +25,7 @@ import torch.nn.functional as TF
 
 
 def set_seed(seed: int = 42) -> None:
+    """Seed NumPy and PyTorch RNGs for reproducible training."""
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
@@ -31,7 +33,7 @@ def set_seed(seed: int = 42) -> None:
 
 
 class MultiScaleConvStem(nn.Module):
-    """Parallel k=3, 5, 7 1D convolutions + 1x1 residual projection with LayerNorm."""
+    """Parallel k=3, 5, 7 1D convolutions + 1x1 residual shortcut with LayerNorm and GELU."""
 
     def __init__(self, in_ch: int, hidden: int, dropout: float = 0.175):
         super().__init__()
@@ -50,27 +52,8 @@ class MultiScaleConvStem(nn.Module):
         return self.drop(self.norm(h.transpose(1, 2)))
 
 
-class SEConvStem(nn.Module):
-    """Multi-scale 1D-CNN stem augmented with channel-wise Squeeze-and-Excitation gating."""
-
-    def __init__(self, in_ch: int, hidden: int, dropout: float = 0.175):
-        super().__init__()
-        self.ms = MultiScaleConvStem(in_ch, hidden, dropout=dropout)
-        mid = max(16, hidden // 4)
-        self.se = nn.Sequential(
-            nn.Linear(hidden, mid),
-            nn.GELU(),
-            nn.Linear(mid, hidden),
-            nn.Sigmoid(),
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.ms(x)
-        return h * self.se(h.mean(dim=1)).unsqueeze(1)
-
-
 class DilatedResBlock(nn.Module):
-    """Residual dilated 1D convolution block with LayerNorm and GELU."""
+    """Residual dilated 1D convolution block (dilation d in {1, 2, 4, 8, 16}) with LayerNorm and GELU."""
 
     def __init__(self, hidden: int, dilation: int, dropout: float = 0.25):
         super().__init__()
@@ -87,11 +70,11 @@ class DilatedResBlock(nn.Module):
 
 
 class TAPHead(nn.Module):
-    """Temporal Attention Pooling Daily-L1 Residual + Boundary Logit Head.
+    """Temporal Attention Pooling (TAP) Daily-L1 Residual and Boundary Logit Head.
 
-    Starts strictly from the physical integral `sum(h_prob)` (zero-initialized residual output)
-    and adds a bounded correction in [-4, +4] h to shift from conditional hourly mean to
-    conditional daily L1 median, alongside calibrated P(dh==0) and P(dh>=23.8) logits.
+    Starts strictly from the physical integral `sum(h_prob)` (zero-initialized residual projection)
+    and adds a bounded correction in [-4, +4] h to shift from the sum of conditional hourly expectations
+    to the conditional daily L1 median, alongside calibrated P(dh == 0) and P(dh >= 23.8) logits.
     """
 
     def __init__(self, day_dim: int, static_dim: int, hidden: int = 128, dropout: float = 0.25):
@@ -140,8 +123,8 @@ class TAPHead(nn.Module):
         return dh_pred, self.b0(feat).squeeze(-1), self.b24(feat).squeeze(-1)
 
 
-class V7SeqNet(nn.Module):
-    """Unified 48h sequence encoder with FiLM static conditioning, TAP head, and optional DualEra heads."""
+class DualEraSeqNet(nn.Module):
+    """Unified 48h sequence encoder with FiLM static conditioning, TAP head, and Dual-Era branches."""
 
     def __init__(
         self,
@@ -162,13 +145,6 @@ class V7SeqNet(nn.Module):
         if arch == "conv_bigru":
             self.stem = MultiScaleConvStem(seq_dim, hidden, dropout=dropout * 0.7)
             self.enc = nn.GRU(
-                hidden, hidden, num_layers=n_layers, batch_first=True,
-                bidirectional=True, dropout=dropout if n_layers > 1 else 0.0,
-            )
-            day_dim = 2 * hidden
-        elif arch == "se_conv_bilstm":
-            self.stem = SEConvStem(seq_dim, hidden, dropout=dropout * 0.7)
-            self.enc = nn.LSTM(
                 hidden, hidden, num_layers=n_layers, batch_first=True,
                 bidirectional=True, dropout=dropout if n_layers > 1 else 0.0,
             )
@@ -207,7 +183,7 @@ class V7SeqNet(nn.Module):
         era_is_mod: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         h = self.stem(sx)
-        if self.arch in ("conv_bigru", "se_conv_bilstm"):
+        if self.arch == "conv_bigru":
             enc_out, _ = self.enc(h)
         else:
             enc_out = self.enc(h)
@@ -292,8 +268,8 @@ def train_sequence_model(
     swa_tail: int = 4,
     seed: int = 2026,
     device: Optional[str] = None,
-) -> Tuple[V7SeqNet, SequenceStandardizer]:
-    """Train a V7SeqNet with joint Daily-L1 + Hourly-BCE + Boundary-BCE loss and tail-SWA."""
+) -> Tuple[DualEraSeqNet, SequenceStandardizer]:
+    """Train a DualEraSeqNet with joint Daily-L1 + Hourly-BCE + Boundary-BCE loss and tail-SWA."""
     set_seed(seed)
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     use_bf16 = dev.type == "cuda" and torch.cuda.get_device_capability(dev)[0] >= 8 and torch.cuda.is_bf16_supported()
@@ -344,7 +320,7 @@ def train_sequence_model(
                 t_era = t_era.cpu()
             torch.cuda.empty_cache()
 
-    model = V7SeqNet(
+    model = DualEraSeqNet(
         arch=arch,
         seq_dim=sx_n.shape[-1],
         static_dim=st_n.shape[-1],
@@ -436,14 +412,14 @@ def train_sequence_model(
 
 
 def predict_sequence_with_boundary(
-    model: V7SeqNet,
+    model: DualEraSeqNet,
     scaler: SequenceStandardizer,
     seq_te: np.ndarray,
     st_te: np.ndarray,
     batch_size: int = 1024,
     device: Optional[str] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Predict daily LWD (using strictly the modern PHYTOS-31 head) + boundary probabilities (p0, p24)."""
+    """Predict daily LWD (evaluating strictly the modern PHYTOS-31 head) + boundary probabilities (p0, p24)."""
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     use_bf16 = dev.type == "cuda" and torch.cuda.get_device_capability(dev)[0] >= 8 and torch.cuda.is_bf16_supported()
     use_fp16 = dev.type == "cuda" and (not use_bf16)

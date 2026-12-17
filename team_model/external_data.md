@@ -1,21 +1,25 @@
-# External Data Sources — INRAE Leaf Wetness Duration Hackathon 2026
+# External Data Sources — INRAE Leaf Wetness Duration Hackathon 2026 (Groupe 10)
 
-Our lean **V7 Dual-Era Physics-Informed** `team_model/model.py` uses **one** lightweight, official, public, no-API-key Météo-France atmospheric observation archive (**WMO 3-Hourly SYNOP**, 12 files, ~110 MB total), controlled by its dedicated boolean constructor parameter `use_synop_obs=True`. It degrades gracefully when `external_dir` is `None`, when `synop/` is absent, or when some dates/years are missing at predict time.
+Our **Dual-Era Physics-Informed 3-Paradigm** model (`model.py`) uses **one** lightweight, official, public, no-API-key Météo-France atmospheric surface observation archive (**WMO 3-Hourly SYNOP**, 12 raw `.csv.gz` files, ~110 MB total), controlled by its dedicated boolean constructor parameter `use_synop_obs=True`.
+
+The model degrades gracefully without error when `external_dir` is `None`, when `synop/` is absent, when `use_synop_obs=False`, or when some days/files of the test years are missing.
 
 ---
 
-## Source 1 (Active in `team_model/model.py`): Météo-France Archive Synop OMM (3-Hourly WMO Surface Observations)
+## Source 1: Météo-France Archive Synop OMM (3-Hourly WMO Surface Observations)
 
-- **Boolean constructor flag**: `use_synop_obs=True` (`--params '{"use_synop_obs": false}'`)
-- **Dataset page**: https://www.data.gouv.fr/datasets/archive-synop-omm/
-- **Version / Download date**: Météo-France `OBS/SYNOP` operational yearly archive (downloaded `2026-12-16`)
-- **Leaf wetness columns**: **None** (zero leaf wetness measurements exist anywhere in the WMO FM-12 SYNOP schema; `etat_sol` is also strictly excluded via pandas `usecols`).
-- **Strictly parsed atmospheric whitelist (`usecols`)**: `['lat', 'lon', 'geo_id_wmo', 'validity_time', 'n', 'nbas', 'hbas', 'vv', 'ww', 'pmer', 'tend24', 't', 'td', 'u', 'ff', 'rr3']` (cloud cover, low cloud cover & base height, horizontal visibility/fog, WMO present weather/drizzle, sea-level pressure, airmass temperature/dewpoint/wind).
-- **Zero-leakage & partial-coverage safety**:
-  - Inside `fit()`, ONLY training years present in `train_dir` are read (never `2024` or `2026`), and the continuous mainland core WMO station set (`CORE40`, stations active across `>=75%` of days in the reference training year) is learned strictly inside `fit()`.
-  - Inside `predict()`, ONLY the requested test years are read and interpolated via softened inverse-distance weighting (`k=6`, `1/(d+15)^1.8`) with NaN-masked weights; missing days, missing files, or overseas stations (`>180 km` from mainland WMO stations) degrade seamlessly without failing.
+- **Controlling boolean constructor parameter**: `use_synop_obs=True` (disable for ablation via `--params '{"use_synop_obs": false}'`)
+- **Official dataset page**: https://www.data.gouv.fr/datasets/archive-synop-omm/
+- **Licence**: Licence Ouverte / Open Licence Etalab 2.0 (Météo-France public open data)
+- **Exact version / Download date**: Météo-France operational yearly `OBS/SYNOP` archive, downloaded on **`2026-12-16`**
+- **Leaf wetness measurements**: **None** — zero leaf wetness sensors or columns exist anywhere in the WMO FM-12 SYNOP schema (`etat_sol` is also strictly excluded via an explicit `pandas.read_csv(..., usecols=...)` whitelist).
+- **Strictly parsed atmospheric column whitelist (`SYNOP_USECOLS`)**:
+  `['lat', 'lon', 'geo_id_wmo', 'validity_time', 'n', 'nbas', 'hbas', 'vv', 'ww', 'pmer', 'tend24', 't', 'td', 'u', 'ff', 'rr3']`
+  *(total cloud cover, low-cloud oktas and base height, horizontal visibility / fog, WMO present-weather code for fog/mist/drizzle/rain, sea-level pressure and 24h tendency, airmass temperature, dewpoint, humidity, 10 m wind speed, and 3-hourly precipitation).*
 
-| Relative path in `external_dir` | Exact URL |
+### Raw Files Layout in `external_dir`
+
+| Relative path in `external_dir` | Exact Download URL |
 |---|---|
 | `synop/synop_2015.csv.gz` | https://meteofrance.s3.sbg.io.cloud.ovh.net/data/OBS/SYNOP/synop_2015.csv.gz |
 | `synop/synop_2016.csv.gz` | https://meteofrance.s3.sbg.io.cloud.ovh.net/data/OBS/SYNOP/synop_2016.csv.gz |
@@ -30,8 +34,24 @@ Our lean **V7 Dual-Era Physics-Informed** `team_model/model.py` uses **one** lig
 | `synop/synop_2025.csv.gz` | https://meteofrance.s3.sbg.io.cloud.ovh.net/data/OBS/SYNOP/synop_2025.csv.gz |
 | `synop/synop_2026.csv.gz` | https://meteofrance.s3.sbg.io.cloud.ovh.net/data/OBS/SYNOP/synop_2026.csv.gz |
 
+Quick download command to populate `external_data/synop/` (~15 seconds):
+
+```bash
+mkdir -p external_data/synop
+for y in $(seq 2015 2026); do
+  curl -fLsS "https://meteofrance.s3.sbg.io.cloud.ovh.net/data/OBS/SYNOP/synop_${y}.csv.gz" \
+       -o "external_data/synop/synop_${y}.csv.gz"
+done
+```
+
+### Zero-Leakage and Partial-Coverage Guarantees
+
+1. **Strict temporal & spatial isolation in `fit()`**: `fit(train_dir, external_dir)` inspects ONLY the calendar years present in `train_dir/daily/*.csv` (never reading `2024` or `2026`) and learns the continuous mainland WMO reference station set (`CORE40`: stations active on $\ge 75\%$ of days in the reference training year) strictly from training data.
+2. **Spatial interpolation without AgroClim test stations**: WMO SYNOP airports/synoptic stations are interpolated onto target coordinates via softened inverse-distance weighting ($k=6$ nearest WMO stations, weights $w_j \propto (d_j + 15\text{ km})^{-1.8}$) with NaN-masked denominator normalization.
+3. **Graceful fallback on missing dates or overseas stations**: If `external_dir` is `None`, if a year file is absent, if some days of `2024` or `2026` are missing from SYNOP, or if a station is overseas ($>180\text{ km}$ from mainland WMO stations), all missing channels and columns are safely imputed without raising errors.
+
 ---
 
-## Note on Embedded Geographic Geometry (`coast.py`)
+## Note on Embedded Coastline Geometry (`coast.py`)
 
-No additional external file is required. `team_model/coast.py` embeds a compact, static list of ~185 public-domain WGS84 coastline vertices covering metropolitan France, Corsica, and French overseas territories (Guadeloupe, Martinique, French Guiana, La Réunion) to compute the minimum point-to-segment distance `dist_to_coast_km(latitude, longitude)` and nearest-coast azimuth directly from the station coordinates provided in `stations.csv` (used as a physical proxy for marine sea-salt aerosol deposition, Burkhardt 2010, controlled by `use_sensor_physics_and_coast`).
+No external file is required for coastal distance features. `coast.py` embeds a compact, self-contained table of ~185 public-domain WGS84 coastline vertices covering metropolitan France, Corsica, and French overseas territories (Guadeloupe, Martinique, French Guiana, La Réunion) to compute point-to-segment distance `dist_to_coast_km(latitude, longitude)` and nearest-coast azimuth directly from `stations.csv` (used as a physical proxy for marine sea-salt aerosol deliquescence, Burkhardt 2010, controlled by `use_sensor_physics_and_coast`).

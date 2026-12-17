@@ -1,13 +1,17 @@
-"""Feature engineering, hourly cleaning, physical canopy water-balance ODE,
-sensor QC / regime alignment, and 48h sequence tensor construction for
-INRAE Leaf Wetness Duration Prediction (Hackathon 2026).
+"""Feature engineering, hourly physical cleaning, canopy water-balance ODEs,
+dielectric & coastal micro-physics, training-only sensor hygiene, and 48h
+sequence tensor construction for INRAE Leaf Wetness Duration Prediction (2026).
 
 All transformations are strictly leakage-free:
+- Per-(station, year) unsupervised hybrid rainy-night / rainy-day hygrometer drift
+  self-calibration and analytical Gaussian CDF counter recalibration (zero target labels).
 - Hourly cleaning uses fixed physical bounds and strictly local station-year interpolation.
-- Physics features use deterministic meteorological equations (Magnus, Stull, FAO-56,
-  actinothermic radiative cooling, Penman-Monteith drying, 1D canopy water-balance ODE).
-- Sensor fault QC and regime weights operate ONLY on training data inside fit().
-- No raw station_id, latitude, or longitude is exposed to ML models.
+- Physics features use deterministic meteorological equations (Magnus, Buck / Alduchov-Eskridge
+  frost point, Stull wet-bulb, FAO-56 solar geometry, signed Penman-Monteith latent heat flux,
+  1D canopy water-balance ODEs, PHYTOS-31 dielectric freeze/thaw, Burkhardt coastal sea-salt
+  deliquescence).
+- Sensor-hygiene filtering and hardware-era weights operate ONLY on training data inside fit().
+- No raw station_id, latitude, or longitude is exposed to machine learning models.
 """
 import glob
 import os
@@ -19,24 +23,9 @@ import pandas as pd
 from scipy.special import erf
 
 try:
-    import external_loader as EXT
-except ImportError:
-    EXT = None
-
-try:
     import synop_loader as SYN
 except ImportError:
     SYN = None
-
-SIM2_SEQ_BROADCAST_COLS = [
-    "sim_net_lw_mean",
-    "sim_sky_emissivity",
-    "sim_swi",
-    "sim_evap_frac",
-    "sim_snow_precip_frac",
-    "sim_hteurneige",
-    "sim_q",
-]
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 warnings.filterwarnings("ignore", category=pd.errors.PerformanceWarning)
@@ -684,7 +673,7 @@ def aggregate_station_hourly_to_daily(hr: pd.DataFrame, use_physics: bool = True
         thresh_df["h_hrs_wb_std_015"] = (wb1 >= 0.15).astype(np.float32)
         thresh_df["h_hrs_wb_sens_005"] = (wb2 >= 0.05).astype(np.float32)
         thresh_df["h_hrs_wb_cons_005"] = (wb3 >= 0.05).astype(np.float32)
-        # v4 literature physics threshold counts (hygrometer-calibrated, signed PM condensation, solar-relative wetness)
+        # Literature-grounded physical threshold counts (calibrated RH, signed PM condensation, solar-relative wetness)
         u_cal_v = hr["u_cal"].values
         dpd_gc = hr["dpd_grass_cal"].values
         le_v = hr["le_pm"].values
@@ -980,8 +969,7 @@ def build_sequences_for_station(
     """Build (N_days, T, C_total) hourly sequence tensors:
       - seq_window=48: [day t-1 (24h), day t (24h)]
       - seq_window=72: [day t-1 (24h), day t (24h), day t+1 (24h)] (centered on day t = [24:48])
-    Optionally appends daily broadcast channels (e.g. SIM2 radiative/soil/microclimate features)
-    for each day slot (t-1, t, t+1).
+    Optionally appends daily broadcast channels for each 24h day slot.
     """
     assert seq_window in (48, 72), f"Unsupported seq_window={seq_window}"
     n_days = len(daily_dates)
@@ -1171,15 +1159,14 @@ def load_dataset(
     return_sequences: bool = False,
     station_filter: Optional[List[str]] = None,
     external_dir: Optional[str] = None,
-    use_external_data: bool = False,
     use_synop_obs: bool = False,
     synop_core_wmos: Optional[Set[int]] = None,
     seq_window: int = 48,
     rh_cal_alpha: float = 0.0,
 ) -> Dict[str, object]:
     """Load daily + hourly files from `folder` (train_dir or test_dir) with strict per-(station, year)
-    isolation (zero cross-year leakage!), optionally enrich with Météo-France SYNOP CORE40 and/or SIM2,
-    and engineer all tabular + sequence features.
+    isolation (zero cross-year leakage), optionally enrich with Météo-France 3-hourly WMO SYNOP CORE40,
+    and engineer all daily tabular and 48h sequence features.
     """
     st_df = _read_stations(folder)
     st_meta = st_df.set_index("station_id")[["altitude", "longitude", "latitude"]].to_dict("index")
@@ -1252,16 +1239,7 @@ def load_dataset(
     st_sub = st_df[st_df["station_id"].isin(station_set)]
     req_years = sorted(daily_all["year"].unique().tolist())
 
-    # Optional Météo-France SIM2 / SAFRAN external data merge
-    has_sim2 = False
-    if use_external_data and external_dir is not None and EXT is not None:
-        sim_df = EXT.load_sim2_for_stations(external_dir, st_sub, req_years)
-        if sim_df is not None and len(sim_df) > 0:
-            daily_all = daily_all.merge(sim_df, on=["station_id", "date_j"], how="left")
-            daily_all = EXT.add_sim2_derived_features(daily_all)
-            has_sim2 = True
-
-    # Optional Météo-France 3-hourly WMO SYNOP CORE40 merge (daily + 6ch hourly-interpolated)
+    # Optional Météo-France 3-hourly WMO SYNOP CORE40 merge (daily + 6-channel hourly-interpolated)
     has_synop = False
     syn_hr_map: Dict[Tuple[str, int], Tuple[np.ndarray, np.ndarray]] = {}
     if use_synop_obs and external_dir is not None and SYN is not None:
@@ -1273,14 +1251,13 @@ def load_dataset(
             daily_all = SYN.add_synop_derived_features(daily_all)
             has_synop = True
 
-    b_cols = [c for c in SIM2_SEQ_BROADCAST_COLS if has_sim2 and c in daily_all.columns]
     syn_hr_cols = list(SYN.SYNOP_HOURLY_CHANNELS) if (has_synop and SYN is not None) else []
-    full_seq_channels = seq_channels + b_cols + syn_hr_cols
+    full_seq_channels = seq_channels + syn_hr_cols
 
     seq_x_parts = []
     seq_yh_parts = []
     if return_sequences:
-        # Preserve exact (station_id, year) row alignment with daily_all!
+        # Preserve exact (station_id, year) row alignment with daily_all
         for sid, yr in sy_order:
             dy_s = daily_all[(daily_all["station_id"] == sid) & (daily_all["year"] == yr)]
             hr_s = hr_by_sy.get((sid, yr))
@@ -1289,8 +1266,6 @@ def load_dataset(
                 dy_s["date_j"].values,
                 seq_channels,
                 seq_window=seq_window,
-                daily_broadcast_df=dy_s if b_cols else None,
-                broadcast_cols=b_cols,
             )
             if syn_hr_cols:
                 n_d = len(dy_s)
@@ -1318,7 +1293,6 @@ def load_dataset(
     result: Dict[str, object] = {
         "daily": daily_all,
         "seq_channels": full_seq_channels,
-        "has_sim2": has_sim2,
         "has_synop": has_synop,
     }
     if return_hourly:
@@ -1438,8 +1412,9 @@ def compute_soft_health_weights_and_mask(
     clim_power: float = 1.0,
     soft_health_power: float = 1.0,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Return (row_indices, sample_weights) with strictly training-only per-(station, year) sensor
-    health weighting (`SoftHealthV1`) + hardware era recency + equal climate-zone balancing (c=1.0).
+    """Return (row_indices, sample_weights) with baseline stuck-sensor filtering,
+    hardware-era recency weights, and equal climate-zone balancing (c=1.0), used when
+    ablating Contribution 2 (`use_dual_era_and_hygiene=False`).
     """
     keep, _ = compute_regime_weights_and_mask(
         df, use_regime_cleaning=use_regime_cleaning, clim_power=clim_power, extra_attenuated_qc=False
@@ -1505,17 +1480,17 @@ def add_era_columns(df: pd.DataFrame, is_predict: bool = False) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# V7 Additions: PHYTOS-31 Dielectric Freeze/Thaw, Coastal Deliquescence,
-# and SoftHealthV2 Training-Only Sensor-Hygiene Weighting
+# PHYTOS-31 Dielectric Freeze/Thaw, Coastal Sea-Salt Deliquescence,
+# and Training-Only Sensor-Hygiene Filtering & Weighting
 # ---------------------------------------------------------------------------
 
-V7_FREEZE_HR_CHANNELS = ["frz_i5", "frz_t", "liq_u9", "i5_neg", "dpd_frost"]
-V7_FREEZE_STATIC_COLS = ["d_frz_i5_hrs", "d_liq_u9_sum", "d_i5n_neg", "d_rr_00_24"]
-V7_COAST_HR_CHANNELS = ["salt_rh", "salt_rh_dry"]
-V7_COAST_STATIC_COLS = ["d_log_dc20", "d_maritime_exp", "d_onshore_maritime", "d_salt_rh_sum"]
+FREEZE_HR_CHANNELS = ["frz_i5", "frz_t", "liq_u9", "i5_neg", "dpd_frost"]
+FREEZE_STATIC_COLS = ["d_frz_i5_hrs", "d_liq_u9_sum", "d_i5n_neg", "d_rr_00_24"]
+COAST_HR_CHANNELS = ["salt_rh", "salt_rh_dry"]
+COAST_STATIC_COLS = ["d_log_dc20", "d_maritime_exp", "d_onshore_maritime", "d_salt_rh_sum"]
 
 
-def add_v7_freeze_and_coast_features(
+def add_freeze_and_coast_features(
     dy: pd.DataFrame,
     seq_x: Optional[np.ndarray],
     seq_channels: List[str],
@@ -1523,7 +1498,7 @@ def add_v7_freeze_and_coast_features(
     add_freeze: bool = True,
     add_coast: bool = True,
 ) -> Tuple[pd.DataFrame, Optional[np.ndarray], List[str]]:
-    """Append V7 physics-grounded hourly & daily features (bit-exact with CV harness).
+    """Append dielectric freeze/thaw and coastal sea-salt deliquescence features.
 
     - PHYTOS-31 dielectric freeze/thaw (epsilon_r: 80 liquid -> 3.2 ice around 0 C; METER Group):
       smooth sigmoid transition frz_i5, frz_t, liquid-only RH90 counter liq_u9, sub-zero depth
@@ -1561,7 +1536,7 @@ def add_v7_freeze_and_coast_features(
         dpd_frost = np.clip(i5 - tf_ice, -10.0, 30.0).astype(np.float32)
 
         extra_hr.append(np.stack([frz_i5, frz_t, liq_u9, i5_neg, dpd_frost], axis=-1))
-        ch_out.extend(V7_FREEZE_HR_CHANNELS)
+        ch_out.extend(FREEZE_HR_CHANNELS)
 
         dy["d_frz_i5_hrs"] = frz_i5[:, day_sl].sum(axis=1).astype(np.float32)
         dy["d_liq_u9_sum"] = liq_u9[:, day_sl].sum(axis=1).astype(np.float32)
@@ -1612,7 +1587,7 @@ def add_v7_freeze_and_coast_features(
             salt_rh = (np.maximum(uu - 75.0, 0.0) / 25.0 * m_exp[:, None]).astype(np.float32)
             salt_rh_dry = np.where(rr <= 0.0, salt_rh, 0.0).astype(np.float32)
             extra_hr.append(np.stack([salt_rh, salt_rh_dry], axis=-1))
-            ch_out.extend(V7_COAST_HR_CHANNELS)
+            ch_out.extend(COAST_HR_CHANNELS)
             dy["d_salt_rh_sum"] = salt_rh_dry[:, day_sl].sum(axis=1).astype(np.float32)
         else:
             u_m = np.clip(dy["um"].fillna(75.0).values.astype(np.float32), 1.0, 100.0) if "um" in dy.columns else np.full(len(dy), 75.0, dtype=np.float32)
@@ -1623,13 +1598,13 @@ def add_v7_freeze_and_coast_features(
     return dy, seq_x, ch_out
 
 
-def compute_soft_health_v2_weights(
+def compute_sensor_hygiene_weights(
     df: pd.DataFrame,
     use_hygiene: bool = True,
     era_weights: Tuple[float, float, float] = (1.0, 0.75, 0.50),
     clim_power: float = 0.0,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Strictly training-only SoftHealthV2 sensor-hygiene filtering & weighting.
+    """Strictly training-only sensor-hygiene filtering and hardware-era sample weighting.
 
     - Excludes overseas tropical stations (97*) when mainland stations dominate.
     - Removes stuck/flatlined sensor runs (`detect_stuck_sensor_mask`).
