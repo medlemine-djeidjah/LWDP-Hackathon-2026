@@ -1,6 +1,6 @@
 # External Data Sources — INRAE Leaf Wetness Duration Hackathon 2026
 
-Our lean **v5 Water-Paper** `team_model/model.py` uses **one** lightweight, official, public, no-API-key Météo-France atmospheric observation archive (**WMO 3-Hourly SYNOP**, 12 files, ~120 MB total), controlled by its dedicated boolean constructor parameter `use_synop_obs=True`. It degrades gracefully when `external_dir` is `None`, when `synop/` is absent, or when some dates/years are missing at predict time.
+Our lean **V7 Dual-Era Physics-Informed** `team_model/model.py` uses **one** lightweight, official, public, no-API-key Météo-France atmospheric observation archive (**WMO 3-Hourly SYNOP**, 12 files, ~110 MB total), controlled by its dedicated boolean constructor parameter `use_synop_obs=True`. It degrades gracefully when `external_dir` is `None`, when `synop/` is absent, or when some dates/years are missing at predict time.
 
 ---
 
@@ -29,3 +29,9 @@ Our lean **v5 Water-Paper** `team_model/model.py` uses **one** lightweight, offi
 | `synop/synop_2024.csv.gz` | https://meteofrance.s3.sbg.io.cloud.ovh.net/data/OBS/SYNOP/synop_2024.csv.gz |
 | `synop/synop_2025.csv.gz` | https://meteofrance.s3.sbg.io.cloud.ovh.net/data/OBS/SYNOP/synop_2025.csv.gz |
 | `synop/synop_2026.csv.gz` | https://meteofrance.s3.sbg.io.cloud.ovh.net/data/OBS/SYNOP/synop_2026.csv.gz |
+
+---
+
+## Note on Embedded Geographic Geometry (`coast.py`)
+
+No additional external file is required. `team_model/coast.py` embeds a compact, static list of ~185 public-domain WGS84 coastline vertices covering metropolitan France, Corsica, and French overseas territories (Guadeloupe, Martinique, French Guiana, La Réunion) to compute the minimum point-to-segment distance `dist_to_coast_km(latitude, longitude)` and nearest-coast azimuth directly from the station coordinates provided in `stations.csv` (used as a physical proxy for marine sea-salt aerosol deposition, Burkhardt 2010, controlled by `use_sensor_physics_and_coast`).

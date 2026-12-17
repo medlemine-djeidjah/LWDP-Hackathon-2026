@@ -1502,3 +1502,240 @@ def add_era_columns(df: pd.DataFrame, is_predict: bool = False) -> pd.DataFrame:
         df["is_modern_era"] = (yr >= 2019).astype(np.float32)
         df["is_trans_era"] = (yr == 2018).astype(np.float32)
     return df
+
+
+# ---------------------------------------------------------------------------
+# V7 Additions: PHYTOS-31 Dielectric Freeze/Thaw, Coastal Deliquescence,
+# and SoftHealthV2 Training-Only Sensor-Hygiene Weighting
+# ---------------------------------------------------------------------------
+
+V7_FREEZE_HR_CHANNELS = ["frz_i5", "frz_t", "liq_u9", "i5_neg", "dpd_frost"]
+V7_FREEZE_STATIC_COLS = ["d_frz_i5_hrs", "d_liq_u9_sum", "d_i5n_neg", "d_rr_00_24"]
+V7_COAST_HR_CHANNELS = ["salt_rh", "salt_rh_dry"]
+V7_COAST_STATIC_COLS = ["d_log_dc20", "d_maritime_exp", "d_onshore_maritime", "d_salt_rh_sum"]
+
+
+def add_v7_freeze_and_coast_features(
+    dy: pd.DataFrame,
+    seq_x: Optional[np.ndarray],
+    seq_channels: List[str],
+    folder: str,
+    add_freeze: bool = True,
+    add_coast: bool = True,
+) -> Tuple[pd.DataFrame, Optional[np.ndarray], List[str]]:
+    """Append V7 physics-grounded hourly & daily features (bit-exact with CV harness).
+
+    - PHYTOS-31 dielectric freeze/thaw (epsilon_r: 80 liquid -> 3.2 ice around 0 C; METER Group):
+      smooth sigmoid transition frz_i5, frz_t, liquid-only RH90 counter liq_u9, sub-zero depth
+      i5_neg, and frost-point depression over ice dpd_frost (Buck / Alduchov-Eskridge).
+      Also adds exact 00:00-24:00 rainfall `d_rr_00_24` (matching `dh`, vs WMO 06-06 daily `rr`).
+    - Coastal sea-salt aerosol deliquescence (Burkhardt 2010; Gustafsson & Franzen 2000;
+      NaCl DRH = 75% RH; ~100 km marine deposition e-folding scale):
+      computed directly from (latitude, longitude) in `stations.csv` via `coast.py`
+      (zero external files).
+    """
+    dy = dy.copy()
+    ch_out = list(seq_channels)
+    extra_hr: List[np.ndarray] = []
+    has_seq = seq_x is not None and len(seq_x) == len(dy) and len(seq_channels) > 0
+    # Target day t occupies the final 24h in 48h window ([t-1, t]) and [24:48] in 72h window
+    day_sl = slice(24, 48) if (has_seq and seq_x.shape[1] >= 48) else slice(0, 24)
+    cmap = {c: i for i, c in enumerate(seq_channels)}
+
+    if add_freeze and has_seq and all(k in cmap for k in ("i5", "t", "u", "u9", "td")):
+        i5 = seq_x[:, :, cmap["i5"]].astype(np.float32)
+        tt = seq_x[:, :, cmap["t"]].astype(np.float32)
+        uu = np.clip(seq_x[:, :, cmap["u"]].astype(np.float32), 1.0, 100.0)
+        u9 = seq_x[:, :, cmap["u9"]].astype(np.float32)
+        td = seq_x[:, :, cmap["td"]].astype(np.float32)
+
+        frz_i5 = (1.0 / (1.0 + np.exp(np.clip(i5 / 0.8, -20.0, 20.0)))).astype(np.float32)
+        frz_t = (1.0 / (1.0 + np.exp(np.clip(tt / 0.8, -20.0, 20.0)))).astype(np.float32)
+        liq_u9 = (u9 * (1.0 - frz_i5)).astype(np.float32)
+        i5_neg = (np.clip(-i5, 0.0, 10.0) / 10.0).astype(np.float32)
+
+        es = 0.6108 * np.exp((17.27 * tt) / (tt + 237.3))
+        ea = np.maximum(es * (uu / 100.0), 1e-4)
+        gam_i = np.log(ea / 0.61121)
+        tf_ice = np.where(tt < 0.0, (273.86 * gam_i) / np.maximum(22.587 - gam_i, 1.0), td)
+        dpd_frost = np.clip(i5 - tf_ice, -10.0, 30.0).astype(np.float32)
+
+        extra_hr.append(np.stack([frz_i5, frz_t, liq_u9, i5_neg, dpd_frost], axis=-1))
+        ch_out.extend(V7_FREEZE_HR_CHANNELS)
+
+        dy["d_frz_i5_hrs"] = frz_i5[:, day_sl].sum(axis=1).astype(np.float32)
+        dy["d_liq_u9_sum"] = liq_u9[:, day_sl].sum(axis=1).astype(np.float32)
+        dy["d_i5n_neg"] = np.clip(-dy["i5n"].fillna(0.0).values, 0.0, 15.0).astype(np.float32)
+        dy["d_rr_00_24"] = (
+            dy["h_rr_sum"].fillna(0.0).astype(np.float32)
+            if "h_rr_sum" in dy.columns
+            else dy["rr"].fillna(0.0).astype(np.float32)
+        )
+    elif add_freeze:
+        dy["d_frz_i5_hrs"] = np.float32(0.0)
+        dy["d_liq_u9_sum"] = dy["u9"].fillna(0.0).astype(np.float32) if "u9" in dy.columns else np.float32(0.0)
+        dy["d_i5n_neg"] = np.clip(-dy["i5n"].fillna(0.0).values, 0.0, 15.0).astype(np.float32) if "i5n" in dy.columns else np.float32(0.0)
+        dy["d_rr_00_24"] = dy["h_rr_sum"].fillna(0.0).astype(np.float32) if "h_rr_sum" in dy.columns else np.float32(0.0)
+
+    if add_coast:
+        import coast as CST
+
+        st = _read_stations(folder)
+        sids = st["station_id"].astype(str).values
+        dc_map = {s: CST.dist_to_coast_km(float(la), float(lo)) for s, la, lo in zip(sids, st["latitude"], st["longitude"])}
+        az_map = {s: CST.nearest_coast_bearing_deg(float(la), float(lo)) for s, la, lo in zip(sids, st["latitude"], st["longitude"])}
+        dc = dy["station_id"].astype(str).map(dc_map).fillna(100.0).values.astype(np.float32)
+        az = dy["station_id"].astype(str).map(az_map).fillna(0.0).values.astype(np.float32)
+
+        m_exp = np.exp(-dc / 100.0).astype(np.float32)
+        dy["d_log_dc20"] = np.log(dc + 20.0).astype(np.float32)
+        dy["d_maritime_exp"] = m_exp
+
+        sectors = [
+            ("vnt", 0), ("vnet", 45), ("vet", 90), ("vset", 135),
+            ("vst", 180), ("vswt", 225), ("vwt", 270), ("vnwt", 315),
+        ]
+        if all(c in dy.columns for c, _ in sectors):
+            tot = np.zeros(len(dy), dtype=np.float32)
+            onsh = np.zeros(len(dy), dtype=np.float32)
+            for col, deg in sectors:
+                v = dy[col].fillna(0.0).values.astype(np.float32)
+                tot += v
+                onsh += v * np.maximum(0.0, np.cos(np.radians(deg - az)))
+            dy["d_onshore_maritime"] = ((onsh / np.maximum(tot, 1.0)) * m_exp).astype(np.float32)
+        else:
+            dy["d_onshore_maritime"] = (0.3 * m_exp).astype(np.float32)
+
+        if has_seq and "u" in cmap and "rr" in cmap:
+            uu = np.clip(seq_x[:, :, cmap["u"]].astype(np.float32), 1.0, 100.0)
+            rr = seq_x[:, :, cmap["rr"]].astype(np.float32)
+            salt_rh = (np.maximum(uu - 75.0, 0.0) / 25.0 * m_exp[:, None]).astype(np.float32)
+            salt_rh_dry = np.where(rr <= 0.0, salt_rh, 0.0).astype(np.float32)
+            extra_hr.append(np.stack([salt_rh, salt_rh_dry], axis=-1))
+            ch_out.extend(V7_COAST_HR_CHANNELS)
+            dy["d_salt_rh_sum"] = salt_rh_dry[:, day_sl].sum(axis=1).astype(np.float32)
+        else:
+            u_m = np.clip(dy["um"].fillna(75.0).values.astype(np.float32), 1.0, 100.0) if "um" in dy.columns else np.full(len(dy), 75.0, dtype=np.float32)
+            dy["d_salt_rh_sum"] = (24.0 * np.maximum(u_m - 75.0, 0.0) / 25.0 * m_exp).astype(np.float32)
+
+    if has_seq and extra_hr:
+        seq_x = np.concatenate([seq_x] + extra_hr, axis=-1).astype(np.float32, copy=False)
+    return dy, seq_x, ch_out
+
+
+def compute_soft_health_v2_weights(
+    df: pd.DataFrame,
+    use_hygiene: bool = True,
+    era_weights: Tuple[float, float, float] = (1.0, 0.75, 0.50),
+    clim_power: float = 0.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Strictly training-only SoftHealthV2 sensor-hygiene filtering & weighting.
+
+    - Excludes overseas tropical stations (97*) when mainland stations dominate.
+    - Removes stuck/flatlined sensor runs (`detect_stuck_sensor_mask`).
+    - Drops exact dead/attenuated 30-day rolling windows (preserving healthy months of the same year)
+      and 45-day rolling rainy-zero episodes using exact 00:00-24:00 rainfall (`h_rr_sum >= 2.5 mm`).
+    - Applies smooth annual correlation x rainy-zero x low-gain (`dh / wb`) health weights for modern
+      years (2019+), penalizing attenuated/degraded sensors without clipping genuine radiative hollows.
+    - Applies hardware-era recency weights `(w_mod_2019+, w_trans_2018, w_old_2015_2017)`.
+    - Default `clim_power=0.0` (verified on 6-year CV: avoids high-variance upweighting of 1-station climates).
+    """
+    n = len(df)
+    keep = np.isfinite(df["dh"].values) if "dh" in df.columns else np.ones(n, dtype=bool)
+    if "is_overseas" in df.columns and (~df["is_overseas"].values.astype(bool)).sum() >= 500:
+        keep &= ~df["is_overseas"].values.astype(bool)
+
+    if not use_hygiene or n < 500:
+        pos = np.flatnonzero(keep)
+        return pos, np.ones(len(pos), dtype=np.float32)
+
+    keep &= ~detect_stuck_sensor_mask(df).values
+
+    ref = (
+        df["h_wb_std_sum"].fillna(df["u9"].fillna(0.0)).astype(np.float32)
+        if "h_wb_std_sum" in df.columns
+        else df["u9"].fillna(0.0).astype(np.float32)
+    )
+    rr00 = (
+        df["h_rr_sum"].fillna(0.0).values.astype(np.float32)
+        if "h_rr_sum" in df.columns
+        else df["rr"].fillna(0.0).values.astype(np.float32)
+    )
+    dh_vals = df["dh"].fillna(-1.0).values.astype(np.float32)
+    tmp = pd.DataFrame({
+        "station_id": df["station_id"].astype(str).values,
+        "date_dt": pd.to_datetime(df["date_j"].values),
+        "year": df["year"].values.astype(np.int32),
+        "dh": df["dh"].values.astype(np.float32),
+        "ref": ref.values,
+        "is_rain": (rr00 >= 2.5).astype(np.float32),
+        "is_rz": ((rr00 >= 2.5) & (dh_vals < 0.5)).astype(np.float32),
+    })
+
+    r_dh = np.full(n, 5.0, dtype=np.float32)
+    r_ref = np.full(n, 5.0, dtype=np.float32)
+    r_corr = np.full(n, 0.5, dtype=np.float32)
+    r_rz = np.zeros(n, dtype=np.float32)
+    r_rc = np.zeros(n, dtype=np.float32)
+
+    for _, g in tmp.sort_values("date_dt").groupby("station_id", sort=False):
+        idx = g.index.values
+        r_dh[idx] = g["dh"].rolling(30, min_periods=18, center=True).mean().fillna(5.0).values
+        r_ref[idx] = g["ref"].rolling(30, min_periods=18, center=True).mean().fillna(5.0).values
+        r_corr[idx] = g["dh"].rolling(30, min_periods=18, center=True).corr(g["ref"]).fillna(0.5).values
+        rc = g["is_rain"].rolling(45, min_periods=15, center=True).sum().fillna(0.0).values
+        rzs = g["is_rz"].rolling(45, min_periods=15, center=True).sum().fillna(0.0).values
+        r_rc[idx] = rc
+        r_rz[idx] = rzs / np.maximum(rc, 1.0)
+
+    r_rat = r_dh / np.maximum(r_ref, 0.5)
+    dead_r = (
+        ((r_rc >= 5.0) & (r_rz >= 0.45))
+        | ((r_ref >= 4.0) & (r_rat < 0.38) & (r_corr < 0.45))
+        | ((r_ref >= 5.0) & (r_dh <= 1.5))
+    )
+    keep &= ~dead_r
+
+    hw = np.ones(n, dtype=np.float64)
+    for (_, y), g in tmp.groupby(["station_id", "year"], sort=False):
+        pos = g.index.values
+        mk = keep[pos]
+        if mk.sum() < 50:
+            continue
+        gv = g.iloc[np.flatnonzero(mk)]
+        c = gv["dh"].corr(gv["ref"])
+        c = 0.0 if pd.isna(c) else float(c)
+        rm = gv["is_rain"].values > 0.5
+        rz = float((gv["dh"].values[rm] < 0.5).mean()) if rm.sum() >= 10 else 0.0
+        rat = float(gv["dh"].sum() / max(gv["ref"].sum(), 1e-6))
+        h_c = np.clip((c - 0.30) / 0.30, 0.0, 1.0)
+        h_rz = np.clip(1.0 - max(0.0, rz - 0.12) * 3.0, 0.05, 1.0)
+        h_g = np.clip((rat - 0.38) / 0.24, 0.05, 1.0) if int(y) >= 2019 else 1.0
+        hw[pos] = h_c * h_rz * h_g
+
+    yr = tmp["year"].values
+    w_mod, w_tr, w_old = era_weights
+    if len(np.unique(yr[keep])) >= 3 and (yr[keep] >= 2019).any():
+        era_w = np.where(yr >= 2019, w_mod, np.where(yr == 2018, w_tr, w_old))
+    else:
+        era_w = np.ones(n, dtype=np.float64)
+
+    w = np.where(keep, era_w * hw, 0.0)
+
+    if clim_power > 0.0 and "climate" in df.columns:
+        clim = df["climate"].values
+        for cl in np.unique(clim[w > 0]):
+            mc = (clim == cl) & (w > 0)
+            sw = w[mc].sum()
+            if sw > 0:
+                w[mc] *= (1.0 / sw) ** clim_power
+
+    sel = w > 1e-6
+    if sel.sum() < 100:
+        # Graceful fallback on tiny synthetic/sample datasets
+        sel = np.isfinite(df["dh"].values) if "dh" in df.columns else np.ones(n, dtype=bool)
+        w = np.where(sel, 1.0, 0.0)
+    out_pos = np.flatnonzero(sel)
+    out_w = w[sel]
+    out_w *= len(out_w) / (out_w.sum() + 1e-12)
+    return out_pos, out_w.astype(np.float32)
