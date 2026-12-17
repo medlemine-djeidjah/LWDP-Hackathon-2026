@@ -11,11 +11,11 @@ Code-Kit Interface (`code_kit/run.py`):
     fit(train_dir, external_dir=None) -> self
     predict(test_dir, external_dir=None) -> pd.DataFrame(['station_id', 'date', 'dh'])
 
-Ensemble Summary:
+Ensemble Summary (Unaltered 3-Paradigm Architecture, Dual-Regime Multi-Seed Bagging):
   - 0.45  ConvBiGRU Dual-Era     (48h [t-1, t] multi-scale 1D-CNN + 2-layer BiGRU + FiLM + TAP)
   - 0.30  DilatedTCNAttn Dual-Era(48h [t-1, t] dilated TCN d=1..16 + 4-head Attention + FiLM + TAP)
-  - 0.25  LightGBM ExtraTrees L1 (472 daily physical & solar-phase features, exact MAE loss)
-  - Post  Exact Bayes-optimal L1 boundary snap at {0, 24} h (0.50 DL TAP + 0.50 LGBM binary heads)
+  - 0.25  LightGBM ExtraTrees L1 (daily physical, solar-phase & enriched WMO SYNOP features)
+  - Post  70% Weighted Mean + 30% Weighted Median + Exact Bayes L1 boundary snap at {0, 24} h
 """
 import gc
 import warnings
@@ -50,13 +50,15 @@ class Model:
         self.synop_core_wmos_: Optional[Set[int]] = None
         self.has_synop_: bool = False
         self.is_small_data_: bool = False
+        self.feat_spec_: Dict[str, List[str]] = {}
         self.daily_cols_: List[str] = []
         self.seq_channels_: List[str] = []
         self.static_cols_: List[str] = []
-        self.lgb_model_: Optional[lgb.LGBMRegressor] = None
-        self.bnd_p0_model_: Optional[lgb.LGBMClassifier] = None
-        self.bnd_p24_model_: Optional[lgb.LGBMClassifier] = None
-        self.seq_models_: Dict[str, dict] = {}
+        self.lgb_models_a_: List[lgb.LGBMRegressor] = []
+        self.lgb_models_b_: List[lgb.LGBMRegressor] = []
+        self.bnd_p0_models_: List[lgb.LGBMClassifier] = []
+        self.bnd_p24_models_: List[lgb.LGBMClassifier] = []
+        self.seq_models_: Dict[str, List[dict]] = {}
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -99,30 +101,41 @@ class Model:
             )
         return dy, seq_x, seq_ch, seq_yh, has_syn
 
-    def _training_weights(
-        self, dy: pd.DataFrame
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Compute strictly training-only sensor hygiene masks & hardware-era sample weights."""
+    def _training_weights(self, dy: pd.DataFrame) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+        """Compute strictly training-only sensor hygiene masks & Dual-Regime hardware-era weights."""
         if self.use_dual_era_and_hygiene:
-            idx_nn, w_nn = F.compute_sensor_hygiene_weights(
-                dy, use_hygiene=True, era_weights=(1.0, 0.75, 0.50), clim_power=0.0
+            # Regime A: Full modern 2019-2025 (w_2019=1.0, upper_gain_cap=0.0)
+            idx_nn_a, w_nn_a = F.compute_sensor_hygiene_weights(
+                dy, use_hygiene=True, era_weights=(1.0, 0.75, 0.50),
+                clim_power=0.0, w_2019=1.0, upper_gain_cap=0.0,
             )
-            idx_lgb, w_lgb = F.compute_sensor_hygiene_weights(
-                dy, use_hygiene=True, era_weights=(1.0, 0.55, 0.25), clim_power=0.0
+            idx_lgb_a, w_lgb_a = F.compute_sensor_hygiene_weights(
+                dy, use_hygiene=True, era_weights=(1.0, 0.55, 0.25),
+                clim_power=0.0, w_2019=1.0, upper_gain_cap=0.0,
             )
-            return idx_nn, w_nn, idx_lgb, w_lgb
+            # Regime B: Aged-sensor steady-state 2020-2025 (w_2019=0.0, upper_gain_cap=1.45)
+            idx_b, w_b = F.compute_sensor_hygiene_weights(
+                dy, use_hygiene=True, era_weights=(1.0, 0.75, 0.50),
+                clim_power=0.0, w_2019=0.0, upper_gain_cap=1.45,
+            )
+            return {
+                "nn_a": (idx_nn_a, w_nn_a),
+                "lgb_a": (idx_lgb_a, w_lgb_a),
+                "nn_b": (idx_b, w_b),
+                "lgb_b": (idx_b, w_b),
+            }
 
         idx_base, w_base = F.compute_soft_health_weights_and_mask(
             dy, use_regime_cleaning=True, clim_power=1.0, soft_health_power=0.0
         )
-        return idx_base, w_base, idx_base, w_base
+        return {"nn_a": (idx_base, w_base), "lgb_a": (idx_base, w_base)}
 
     # ------------------------------------------------------------------
     # Public Code-Kit API
     # ------------------------------------------------------------------
 
     def fit(self, train_dir: str, external_dir: Optional[str] = None) -> "Model":
-        """Preprocess training data and fit the 3-paradigm Dual-Era ensemble."""
+        """Preprocess training data and fit the Dual-Regime 3-paradigm Dual-Era ensemble."""
         # 1. Learn continuous mainland WMO CORE40 stations strictly from training years
         self.synop_core_wmos_ = (
             SYN.learn_core_wmo_stations(external_dir, P.scan_years_in_dir(train_dir))
@@ -138,35 +151,61 @@ class Model:
         yrs_all = dy["year"].values.astype(np.int32)
         era_mod = np.where(yrs_all >= 2019, 1.0, np.where(yrs_all == 2018, 0.5, 0.0)).astype(np.float32)
 
-        # 3. Compute training-only sensor hygiene & hardware-era weights
-        idx_nn, w_nn, idx_lgb, w_lgb = self._training_weights(dy)
-        self.is_small_data_ = len(idx_nn) < 5000
+        # 3. Compute training-only sensor hygiene & Dual-Regime hardware-era weights
+        w_map = self._training_weights(dy)
+        idx_nn_a, w_nn_a = w_map["nn_a"]
+        idx_lgb_a, w_lgb_a = w_map["lgb_a"]
+        idx_nn_b, w_nn_b = w_map.get("nn_b", (None, None))
+        idx_lgb_b, w_lgb_b = w_map.get("lgb_b", (None, None))
+        self.is_small_data_ = len(idx_nn_a) < 5000
 
-        # 4. Resolve daily tabular, 48h sequence, and static feature schemas
-        self.daily_cols_, self.seq_channels_, self.static_cols_ = P.resolve_feature_sets(
+        # 4. Resolve Dual-Regime daily tabular, 48h sequence, and static feature schemas
+        self.feat_spec_ = P.resolve_dual_regime_features(
             dy, seq_ch_all, self.has_synop_, self.use_sensor_physics_and_coast
         )
+        self.daily_cols_ = self.feat_spec_["daily_b"] if self.use_dual_era_and_hygiene else self.feat_spec_["daily_a"]
+        self.seq_channels_ = self.feat_spec_["seq_b"] if self.use_dual_era_and_hygiene else self.feat_spec_["seq_a"]
+        self.static_cols_ = self.feat_spec_["st_b"] if self.use_dual_era_and_hygiene else self.feat_spec_["st_a"]
 
-        # 5. Model 3 — Daily LightGBM ExtraTrees L1 + binary [0, 24] boundary heads
-        X_lgb = dy.iloc[idx_lgb][self.daily_cols_].values.astype(np.float32)
-        self.lgb_model_, self.bnd_p0_model_, self.bnd_p24_model_ = P.fit_tabular_models(
-            X_lgb, y_all[idx_lgb], w_lgb,
-            is_small_data=self.is_small_data_,
-            fit_boundary_heads=self.use_dual_era_and_hygiene,
+        # 5. Model 3 — Dual-Regime LightGBM ExtraTrees L1 + binary [0, 24] boundary heads
+        X_lgb_a = dy.iloc[idx_lgb_a][self.feat_spec_["daily_a"]].values.astype(np.float32)
+        X_lgb_b = (
+            dy.iloc[idx_lgb_b][self.feat_spec_["daily_b"]].values.astype(np.float32)
+            if (self.use_dual_era_and_hygiene and idx_lgb_b is not None)
+            else None
         )
-        del X_lgb
+        self.lgb_models_a_, self.lgb_models_b_, self.bnd_p0_models_, self.bnd_p24_models_ = P.fit_tabular_models(
+            X_a=X_lgb_a,
+            y_a=y_all[idx_lgb_a],
+            w_a=w_lgb_a,
+            X_b=X_lgb_b,
+            y_b=y_all[idx_lgb_b] if idx_lgb_b is not None else None,
+            w_b=w_lgb_b,
+            is_small_data=self.is_small_data_,
+            fit_dual_regime=self.use_dual_era_and_hygiene,
+        )
+        del X_lgb_a, X_lgb_b
         gc.collect()
 
-        # 6. Models 1 & 2 — ConvBiGRU & DilatedTCNAttn (48h [t-1, t], Dual-Era, TAP, tail-SWA)
+        # 6. Models 1 & 2 — Dual-Regime ConvBiGRU & DilatedTCNAttn (exact unaltered DualEraSeqNet)
         self.seq_models_ = {}
-        if seq48 is not None and len(seq48) == len(dy) and len(idx_nn) > 0:
+        if seq48 is not None and len(seq48) == len(dy) and len(idx_nn_a) > 0:
+            sx_a = P.align_seq_tensor(seq48[idx_nn_a], seq_ch_all, self.feat_spec_["seq_a"], window=48)
+            st_a = dy.iloc[idx_nn_a][self.feat_spec_["st_a"]].values.astype(np.float32)
+            if self.use_dual_era_and_hygiene and idx_nn_b is not None:
+                sx_b = P.align_seq_tensor(seq48[idx_nn_b], seq_ch_all, self.feat_spec_["seq_b"], window=48)
+                st_b = dy.iloc[idx_nn_b][self.feat_spec_["st_b"]].values.astype(np.float32)
+                y_b = y_all[idx_nn_b]
+                yh_b = seq_yh[idx_nn_b] if seq_yh is not None else None
+                era_b = era_mod[idx_nn_b]
+            else:
+                sx_b = st_b = y_b = yh_b = era_b = None
+
             self.seq_models_ = P.fit_sequence_models(
-                sx_tr=P.align_seq_tensor(seq48[idx_nn], seq_ch_all, self.seq_channels_, window=48),
-                st_tr=dy.iloc[idx_nn][self.static_cols_].values.astype(np.float32),
-                y_dh_tr=y_all[idx_nn],
-                y_h_tr=seq_yh[idx_nn] if seq_yh is not None else None,
-                w_tr=w_nn,
-                era_tr=era_mod[idx_nn] if self.use_dual_era_and_hygiene else None,
+                sx_a=sx_a, st_a=st_a, y_a=y_all[idx_nn_a],
+                yh_a=seq_yh[idx_nn_a] if seq_yh is not None else None,
+                w_a=w_nn_a, era_a=era_mod[idx_nn_a] if self.use_dual_era_and_hygiene else None,
+                sx_b=sx_b, st_b=st_b, y_b=y_b, yh_b=yh_b, w_b=w_nn_b, era_b=era_b,
                 dual_era=self.use_dual_era_and_hygiene,
                 is_small_data=self.is_small_data_,
             )
@@ -182,38 +221,68 @@ class Model:
         )
 
         # Graceful NaN fill for any external columns absent at inference time
-        missing = sorted((set(self.daily_cols_) | set(self.static_cols_)) - set(dy.columns))
+        all_req = (
+            set(self.feat_spec_["daily_a"])
+            | set(self.feat_spec_["daily_b"])
+            | set(self.feat_spec_["st_a"])
+            | set(self.feat_spec_["st_b"])
+        )
+        missing = sorted(all_req - set(dy.columns))
         if missing:
             dy = pd.concat([dy, pd.DataFrame(np.nan, index=dy.index, columns=missing)], axis=1)
 
-        # 1. Daily LightGBM ExtraTrees inference
-        X_te = dy[self.daily_cols_].values.astype(np.float32)
-        p_lgb = np.clip(self.lgb_model_.predict(X_te), 0.0, 24.0).astype(np.float64)
-        preds: Dict[str, np.ndarray] = {"lgbm_et": p_lgb}
+        # 1. Dual-Regime LightGBM ExtraTrees inference
+        X_te_a = dy[self.feat_spec_["daily_a"]].values.astype(np.float32)
+        p_lgb_a = np.mean(
+            [np.clip(m.predict(X_te_a), 0.0, 24.0).astype(np.float64) for m in self.lgb_models_a_],
+            axis=0,
+        )
+        preds: Dict[str, np.ndarray] = {"lgbm_et_a": p_lgb_a}
+        if self.lgb_models_b_:
+            X_te_b = dy[self.feat_spec_["daily_b"]].values.astype(np.float32)
+            p_lgb_b = np.mean(
+                [np.clip(m.predict(X_te_b), 0.0, 24.0).astype(np.float64) for m in self.lgb_models_b_],
+                axis=0,
+            )
+            preds["lgbm_et_b"] = p_lgb_b
 
-        # 2. Sequence neural inference (modern PHYTOS-31 head) + TAP boundary probabilities
+        # 2. Dual-Regime sequence neural inference (modern PHYTOS-31 head) + TAP boundary probabilities
         dl_p0 = np.zeros(len(dy), dtype=np.float64)
         dl_p24 = np.zeros(len(dy), dtype=np.float64)
         dl_w_sum = 0.0
         if self.seq_models_ and seq48 is not None and len(seq48) == len(dy):
-            sx_te = P.align_seq_tensor(seq48, seq_ch_all, self.seq_channels_, window=48)
-            st_te = dy[self.static_cols_].values.astype(np.float32)
-            for arch, entry in self.seq_models_.items():
-                p_dh, bp0, bp24 = NN.predict_sequence_with_boundary(
-                    entry["model"], entry["scaler"], sx_te, st_te
-                )
-                preds[arch] = p_dh.astype(np.float64)
-                bw = P.DL_BND_WEIGHTS.get(arch, 0.5)
-                dl_p0 += bw * bp0.astype(np.float64)
-                dl_p24 += bw * bp24.astype(np.float64)
+            sx_te_a = P.align_seq_tensor(seq48, seq_ch_all, self.feat_spec_["seq_a"], window=48)
+            st_te_a = dy[self.feat_spec_["st_a"]].values.astype(np.float32)
+            has_b = any(k.endswith("_b") for k in self.seq_models_)
+            sx_te_b = P.align_seq_tensor(seq48, seq_ch_all, self.feat_spec_["seq_b"], window=48) if has_b else None
+            st_te_b = dy[self.feat_spec_["st_b"]].values.astype(np.float32) if has_b else None
+
+            for key, bag in self.seq_models_.items():
+                is_b = key.endswith("_b")
+                sx_cur = sx_te_b if is_b else sx_te_a
+                st_cur = st_te_b if is_b else st_te_a
+                p_dh_acc = np.zeros(len(dy), dtype=np.float64)
+                bp0_acc = np.zeros(len(dy), dtype=np.float64)
+                bp24_acc = np.zeros(len(dy), dtype=np.float64)
+                for entry in bag:
+                    p_dh, bp0, bp24 = NN.predict_sequence_with_boundary(
+                        entry["model"], entry["scaler"], sx_cur, st_cur
+                    )
+                    p_dh_acc += p_dh.astype(np.float64) / len(bag)
+                    bp0_acc += bp0.astype(np.float64) / len(bag)
+                    bp24_acc += bp24.astype(np.float64) / len(bag)
+                preds[key] = p_dh_acc
+                bw = P.DL_BND_WEIGHTS.get(key, 0.25)
+                dl_p0 += bw * bp0_acc
+                dl_p24 += bw * bp24_acc
                 dl_w_sum += bw
 
-        # 3. Weighted 3-paradigm blend + Exact Bayes-optimal L1 boundary snap at {0, 24} h
-        p_final = P.blend_predictions(preds, fallback_pred=p_lgb)
+        # 3. L1-optimal 70% Weighted Mean + 30% Weighted Median blend + Exact Bayes L1 snap
+        p_final = P.blend_predictions(preds, fallback_pred=p_lgb_a)
         if self.use_dual_era_and_hygiene:
             p_final = P.apply_bayes_l1_snap(
-                p_final, X_te, dl_p0, dl_p24, dl_w_sum,
-                self.bnd_p0_model_, self.bnd_p24_model_,
+                p_final, X_te_a, dl_p0, dl_p24, dl_w_sum,
+                self.bnd_p0_models_, self.bnd_p24_models_,
             )
 
         return pd.DataFrame({

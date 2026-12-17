@@ -1603,6 +1603,8 @@ def compute_sensor_hygiene_weights(
     use_hygiene: bool = True,
     era_weights: Tuple[float, float, float] = (1.0, 0.75, 0.50),
     clim_power: float = 0.0,
+    w_2019: float = 0.0,
+    upper_gain_cap: float = 1.45,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Strictly training-only sensor-hygiene filtering and hardware-era sample weighting.
 
@@ -1686,12 +1688,19 @@ def compute_sensor_hygiene_weights(
         h_c = np.clip((c - 0.30) / 0.30, 0.0, 1.0)
         h_rz = np.clip(1.0 - max(0.0, rz - 0.12) * 3.0, 0.05, 1.0)
         h_g = np.clip((rat - 0.38) / 0.24, 0.05, 1.0) if int(y) >= 2019 else 1.0
-        hw[pos] = h_c * h_rz * h_g
+        h_hi = (
+            np.clip(upper_gain_cap / rat, 0.25, 1.0)
+            if (upper_gain_cap > 0.0 and int(y) >= 2019 and rat > upper_gain_cap)
+            else 1.0
+        )
+        hw[pos] = h_c * h_rz * h_g * h_hi
 
     yr = tmp["year"].values
     w_mod, w_tr, w_old = era_weights
     if len(np.unique(yr[keep])) >= 3 and (yr[keep] >= 2019).any():
         era_w = np.where(yr >= 2019, w_mod, np.where(yr == 2018, w_tr, w_old))
+        if w_2019 != 1.0 and len(np.unique(yr[keep & (yr >= 2020)])) >= 2:
+            era_w = np.where(yr == 2019, era_w * w_2019, era_w)
     else:
         era_w = np.ones(n, dtype=np.float64)
 

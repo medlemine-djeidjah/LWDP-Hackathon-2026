@@ -24,11 +24,13 @@ import pandas as pd
 SYNOP_USECOLS = [
     "lat", "lon", "geo_id_wmo", "validity_time",
     "n", "nbas", "hbas", "vv", "ww",
-    "pmer", "tend24", "t", "td", "u", "ff", "rr3",
+    "pmer", "tend24", "tend", "t", "td", "u", "ff", "raf10",
+    "tminsol", "ht_neige", "rr1", "rr3", "rr6", "nnuage1", "hnuage1",
 ]
 
 SYNOP_HOURLY_CHANNELS = [
     "syn_logvv", "syn_fog2k", "syn_nbas", "syn_ww_driz", "syn_ww_fog", "syn_dpd",
+    "synx_rad_cool", "synx_log_snow", "synx_rr1_trace", "synx_frz_fog",
 ]
 
 
@@ -103,7 +105,10 @@ def load_synop_daily_and_hourly(
         fp = os.path.join(sdir, f"synop_{yr}.csv.gz")
         if not os.path.exists(fp):
             continue
-        s = pd.read_csv(fp, sep=";", usecols=SYNOP_USECOLS, low_memory=False)
+        s = pd.read_csv(fp, sep=";", usecols=lambda c: c in set(SYNOP_USECOLS), low_memory=False)
+        for req_c in SYNOP_USECOLS:
+            if req_c not in s.columns:
+                s[req_c] = np.nan
         s = s[(s["lat"].between(41.0, 52.0)) & (s["lon"].between(-6.0, 10.0))].copy()
         if core_wmos:
             s_core = s[s["geo_id_wmo"].isin(core_wmos)]
@@ -117,12 +122,37 @@ def load_synop_daily_and_hourly(
         s["hr"] = vt.dt.hour.astype(np.int8)
 
         # Standardize physical units (Kelvin -> Celsius, Pa -> hPa)
-        for tc in ["t", "td"]:
+        for tc in ["t", "td", "tminsol"]:
             v = s[tc].values.astype(np.float64)
             s[tc] = np.where(v > 150.0, v - 273.15, v).astype(np.float32)
         s["syn_dpd"] = (s["t"] - s["td"]).clip(-2.0, 35.0).astype(np.float32)
         s["pmer_hpa"] = np.where(s["pmer"] > 2000.0, s["pmer"] / 100.0, s["pmer"]).astype(np.float32)
         s["tend24_hpa"] = np.where(np.abs(s["tend24"]) > 50.0, s["tend24"] / 100.0, s["tend24"]).astype(np.float32)
+
+        # Enriched SYNOP pure atmospheric observables (zero etat_sol / zero leaf wetness)
+        s["syn_rad_cool"] = np.clip(s["tminsol"] - s["t"], -15.0, 5.0).astype(np.float32)
+        s["syn_dpd_sol"] = np.clip(s["tminsol"] - s["td"], -5.0, 25.0).astype(np.float32)
+        hn = s["ht_neige"].values.astype(np.float64)
+        s["syn_log_snow"] = np.where(np.isfinite(hn), np.log1p(np.clip(hn * 100.0, 0.0, 200.0)), np.nan).astype(np.float32)
+        s["syn_has_snow"] = np.where(np.isfinite(hn), (hn >= 0.01).astype(np.float32), np.nan).astype(np.float32)
+        s["syn_tend3"] = np.where(np.abs(s["tend"]) > 50.0, s["tend"] / 100.0, s["tend"]).astype(np.float32)
+        s["syn_gust_rat"] = np.where(
+            s["raf10"].notna() & s["ff"].notna(),
+            np.clip(s["raf10"] / (s["ff"].clip(lower=0.2) + 0.5), 0.5, 4.0),
+            np.nan,
+        ).astype(np.float32)
+        r1 = s["rr1"].values.astype(np.float64)
+        s["syn_rr1_trace"] = np.where(np.isfinite(r1), ((r1 != 0.0) & (r1 >= -0.2)).astype(np.float32), np.nan).astype(np.float32)
+        s["syn_rr1_pos"] = np.where(np.isfinite(r1), np.clip(r1, 0.0, 100.0), np.nan).astype(np.float32)
+        r6 = s["rr6"].values.astype(np.float64)
+        s["syn_rr6_pos"] = np.where(np.isfinite(r6), np.clip(r6, 0.0, 150.0), np.nan).astype(np.float32)
+        s["syn_log_hnu1"] = np.where(s["hnuage1"].notna(), np.log1p(s["hnuage1"].clip(lower=0.0)), np.nan).astype(np.float32)
+        s["syn_nnu1"] = s["nnuage1"].astype(np.float32)
+        s["syn_frz_fog"] = np.where(
+            s["t"].notna() & s["u"].notna(),
+            ((s["t"] <= 0.5) & ((s["vv"].fillna(20000.0) < 2000.0) | (s["u"] >= 95.0))).astype(np.float32),
+            np.nan,
+        ).astype(np.float32)
 
         vv = s["vv"].values.astype(np.float64)
         s["log_vv"] = np.where(np.isfinite(vv), np.log1p(np.clip(vv, 20.0, 60000.0)), np.nan).astype(np.float32)
@@ -162,6 +192,20 @@ def load_synop_daily_and_hourly(
             syn_dpd_min=("syn_dpd", "min"),
             syn_ff_mean=("ff", "mean"),
             syn_rr3_sum=("rr3", "sum"),
+            synx_rad_cool_min=("syn_rad_cool", "min"),
+            synx_rad_cool_mean=("syn_rad_cool", "mean"),
+            synx_dpd_sol_min=("syn_dpd_sol", "min"),
+            synx_log_snow_max=("syn_log_snow", "max"),
+            synx_has_snow=("syn_has_snow", "mean"),
+            synx_tend3_min=("syn_tend3", "min"),
+            synx_tend3_mean=("syn_tend3", "mean"),
+            synx_gust_rat=("syn_gust_rat", "mean"),
+            synx_rr1_trace_frac=("syn_rr1_trace", "mean"),
+            synx_rr1_sum=("syn_rr1_pos", "sum"),
+            synx_rr6_sum=("syn_rr6_pos", "sum"),
+            synx_log_hnu1_min=("syn_log_hnu1", "min"),
+            synx_nnu1_mean=("syn_nnu1", "mean"),
+            synx_frz_fog=("syn_frz_fog", "mean"),
         )
         nt = s[s["hr"].isin([0, 3, 6, 21])]
         g_nt = nt.groupby(["geo_id_wmo", "date_j"], sort=False).agg(
@@ -174,6 +218,11 @@ def load_synop_daily_and_hourly(
             syn_nt_ww_driz=("ww_driz", "mean"),
             syn_nt_dpd_min=("syn_dpd", "min"),
             syn_nt_lowceil=("low_ceil", "mean"),
+            synx_nt_rad_cool=("syn_rad_cool", "min"),
+            synx_nt_dpd_sol=("syn_dpd_sol", "min"),
+            synx_nt_nnu1=("syn_nnu1", "mean"),
+            synx_nt_log_hnu1=("syn_log_hnu1", "min"),
+            synx_nt_frz_fog=("syn_frz_fog", "mean"),
         )
         morn = s[s["hr"].isin([6, 9])]
         g_mr = morn.groupby(["geo_id_wmo", "date_j"], sort=False).agg(
@@ -183,7 +232,7 @@ def load_synop_daily_and_hourly(
             syn_mr_ww_driz=("ww_driz", "mean"),
         )
         g = g_all.join(g_nt, how="left").join(g_mr, how="left").reset_index()
-        feat_cols = [c for c in g.columns if c.startswith("syn_")]
+        feat_cols = [c for c in g.columns if c.startswith(("syn_", "synx_"))]
 
         syn_st = s.groupby("geo_id_wmo", sort=False)[["lat", "lon"]].first().reset_index()
         wmo_list = syn_st["geo_id_wmo"].astype(int).values
@@ -199,7 +248,7 @@ def load_synop_daily_and_hourly(
             if w in wmo_to_df:
                 mat_d[i] = wmo_to_df[w].reindex(date_idx).values.astype(np.float32)
 
-        # --- B. 3-hourly grid for 6-channel hourly interpolation ---
+        # --- B. 3-hourly grid for 10-channel hourly interpolation ---
         t_start = pd.Timestamp(f"{yr}-01-01 00:00:00", tz="UTC")
         slot3 = ((vt - t_start) // pd.Timedelta(hours=3)).values.astype(np.int32)
         n_days_yr = 366 if (yr % 4 == 0) else 365
@@ -214,8 +263,13 @@ def load_synop_daily_and_hourly(
             s["ww_driz"].values[valid_s],
             s["ww_fog"].values[valid_s],
             s["syn_dpd"].values[valid_s],
+            s["syn_rad_cool"].values[valid_s],
+            s["syn_log_snow"].values[valid_s],
+            s["syn_rr1_trace"].values[valid_s],
+            s["syn_frz_fog"].values[valid_s],
         ], axis=1)
-        grid3 = np.full((len(wmo_list), n_slots3, 6), np.nan, dtype=np.float32)
+        n_hr_ch = hr_mat.shape[1]
+        grid3 = np.full((len(wmo_list), n_slots3, n_hr_ch), np.nan, dtype=np.float32)
         grid3[w_idx_v, slot3_v] = hr_mat
 
         dates_yr = pd.date_range(f"{yr}-01-01", periods=n_days_yr, freq="D").strftime("%Y-%m-%d").values
@@ -255,15 +309,15 @@ def load_synop_daily_and_hourly(
             wb_h = w[:, None, None] * ok_h
             den_h = wb_h.sum(axis=0)
             s3 = np.where(den_h > 0, np.nansum(sub_h * wb_h, axis=0) / np.maximum(den_h, 1e-9), np.nan)
-            s1 = np.zeros((n_days_yr * 24, 6), dtype=np.float32)
-            for ci in range(6):
+            s1 = np.zeros((n_days_yr * 24, n_hr_ch), dtype=np.float32)
+            for ci in range(n_hr_ch):
                 vc = s3[:, ci]
                 m_ok = np.isfinite(vc)
                 if m_ok.sum() >= 2:
                     s1[:, ci] = np.interp(x1, x3[m_ok], vc[m_ok])
                 elif m_ok.sum() == 1:
                     s1[:, ci] = vc[m_ok][0]
-            hourly_map[(sid, yr)] = (dates_yr, s1.reshape(n_days_yr, 24, 6))
+            hourly_map[(sid, yr)] = (dates_yr, s1.reshape(n_days_yr, 24, n_hr_ch))
 
         if yr_rows:
             daily_parts.append(pd.concat(yr_rows, ignore_index=True))

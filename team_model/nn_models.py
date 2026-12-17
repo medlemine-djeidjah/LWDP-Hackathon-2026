@@ -265,6 +265,9 @@ def train_sequence_model(
     hourly_loss_weight: float = 0.35,
     boundary_loss_weight: float = 0.12,
     noise_std: float = 0.02,
+    drift_std: float = 0.0,
+    st_noise_std: float = 0.0,
+    ch_drop: float = 0.0,
     swa_tail: int = 4,
     seed: int = 2026,
     device: Optional[str] = None,
@@ -351,8 +354,16 @@ def train_sequence_model(
                 bw = t_w[idx].to(dev, non_blocking=True)
                 bera = t_era[idx].to(dev, non_blocking=True) if t_era is not None else None
 
-            if noise_std > 0.0 and ep < int(epochs * 0.85):
-                bx = bx + torch.randn_like(bx) * noise_std
+            if ep < int(epochs * 0.85):
+                if noise_std > 0.0:
+                    bx = bx + torch.randn_like(bx) * noise_std
+                if drift_std > 0.0:
+                    bx = bx + torch.randn(bx.size(0), 1, bx.size(2), device=dev, dtype=bx.dtype) * drift_std
+                if ch_drop > 0.0:
+                    keep_m = (torch.rand(bx.size(0), 1, bx.size(2), device=dev) > ch_drop).to(bx.dtype)
+                    bx = bx * keep_m / max(1.0 - ch_drop, 0.5)
+                if st_noise_std > 0.0:
+                    bst = bst + torch.randn_like(bst) * st_noise_std
 
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=amp_enabled):

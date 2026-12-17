@@ -24,9 +24,10 @@ DATA_TRAIN = os.path.join(ROOT, "data", "train")
 DATA_TEST = os.path.join(ROOT, "data", "test")
 EXT_DIR = os.path.join(ROOT, "external_data")
 SAMPLE_SUB = os.path.join(ROOT, "data", "sample_submission.csv")
-OUT_ALL = os.path.join(ROOT, "artifacts", "predictions_all_53stations_v7_lean3.csv")
-OUT_V7 = os.path.join(ROOT, "artifacts", "submission_v7_lean3.csv")
+OUT_ALL = os.path.join(ROOT, "artifacts", "predictions_all_53stations_v8_dualregime.csv")
+OUT_V8 = os.path.join(ROOT, "artifacts", "submission_v8_dualregime.csv")
 OUT_SUB = os.path.join(ROOT, "submission.csv")
+V7_REF = os.path.join(ROOT, "artifacts", "submission_v7_lean3.csv")
 V5_REF = os.path.join(ROOT, "artifacts", "submission_v5_water_lean.csv")
 V6_REF = os.path.join(ROOT, "artifacts", "submission_v6_dualres.csv")
 V4_REF = os.path.join(ROOT, "artifacts", "submission_v4.csv")
@@ -36,7 +37,7 @@ def main():
     os.makedirs(os.path.dirname(OUT_ALL), exist_ok=True)
     ext_arg = EXT_DIR if os.path.isdir(EXT_DIR) else None
     print("=" * 100)
-    print("TRAINING LEAN 3-MODEL V7 DUAL-ERA CHAMPION | ZERO ERA5/SIM2 | SYNOP CORE40 | BAYES L1 SNAP")
+    print("TRAINING DUAL-REGIME 3-PARADIGM V8 CHAMPION | ENRICHED SYNOP CORE40 | 70/30 MEAN+WMED + BAYES L1 SNAP")
     print(f"External data dir: {ext_arg}")
     print("=" * 100, flush=True)
 
@@ -83,9 +84,9 @@ def main():
     assert (sub["dh"] >= 0.0).all() and (sub["dh"] <= 24.0).all(), "Predictions out of [0, 24] bounds!"
 
     sub["dh"] = sub["dh"].round(4)
-    sub.to_csv(OUT_V7, index=False)
+    sub.to_csv(OUT_V8, index=False)
     sub.to_csv(OUT_SUB, index=False)
-    print(f"\n[SUCCESS] Verified Kaggle V7 submission written to:\n  - {OUT_V7}\n  - {OUT_SUB}")
+    print(f"\n[SUCCESS] Verified Kaggle V8 submission written to:\n  - {OUT_V8}\n  - {OUT_SUB}")
     print(f"Rows: {len(sub)} | Nulls: 0 | Min: {sub['dh'].min():.4f} | Max: {sub['dh'].max():.4f}")
 
     sub["station_id"] = sub["id"].str.split("_").str[0]
@@ -95,7 +96,7 @@ def main():
     st_meta["dcoast"] = [CST.dist_to_coast_km(la, lo) for la, lo in zip(st_meta["latitude"], st_meta["longitude"])]
     sub = sub.merge(st_meta[["station_id", "name", "altitude", "dcoast"]], on="station_id", how="left")
 
-    for tag, ref_path in [("v5 (2.38249 LB)", V5_REF), ("V6 (2.41508 LB)", V6_REF), ("v4 (2.43323 LB)", V4_REF)]:
+    for tag, ref_path in [("V7 (2.5248 CV)", V7_REF), ("v5 (2.38249 LB)", V5_REF), ("V6 (2.41508 LB)", V6_REF), ("v4 (2.43323 LB)", V4_REF)]:
         if os.path.exists(ref_path):
             ref = pd.read_csv(ref_path)
             col_d = f"d_{tag[:2]}"

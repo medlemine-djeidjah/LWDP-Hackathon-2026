@@ -14,8 +14,8 @@ The model degrades gracefully without error when `external_dir` is `None`, when 
 - **Exact version / Download date**: Météo-France operational yearly `OBS/SYNOP` archive, downloaded on **`2026-12-16`**
 - **Leaf wetness measurements**: **None** — zero leaf wetness sensors or columns exist anywhere in the WMO FM-12 SYNOP schema (`etat_sol` is also strictly excluded via an explicit `pandas.read_csv(..., usecols=...)` whitelist).
 - **Strictly parsed atmospheric column whitelist (`SYNOP_USECOLS`)**:
-  `['lat', 'lon', 'geo_id_wmo', 'validity_time', 'n', 'nbas', 'hbas', 'vv', 'ww', 'pmer', 'tend24', 't', 'td', 'u', 'ff', 'rr3']`
-  *(total cloud cover, low-cloud oktas and base height, horizontal visibility / fog, WMO present-weather code for fog/mist/drizzle/rain, sea-level pressure and 24h tendency, airmass temperature, dewpoint, humidity, 10 m wind speed, and 3-hourly precipitation).*
+  `['lat', 'lon', 'geo_id_wmo', 'validity_time', 'n', 'nbas', 'hbas', 'vv', 'ww', 'pmer', 'tend24', 'tend', 't', 'td', 'u', 'ff', 'raf10', 'tminsol', 'ht_neige', 'rr1', 'rr3', 'rr6', 'nnuage1', 'hnuage1']`
+  *(total cloud cover, low-cloud oktas and base height, lowest cloud layer, horizontal visibility / fog, WMO present-weather code for fog/mist/drizzle/rain, sea-level pressure and 3h/24h tendency, airmass temperature, dewpoint, grass minimum temperature, snow depth, humidity, 10 m wind speed & 10-min gust, and 1h/3h/6h precipitation).*
 
 ### Raw Files Layout in `external_dir`
 

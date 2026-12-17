@@ -1,0 +1,402 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Groupe 10 · Inside the models</title><style>
+*{box-sizing:border-box}body{margin:0;color:#153a34;background:#f8f8f2;font:17px/1.58 system-ui,sans-serif}
+main,header>div{max-width:860px;margin:auto;padding:0 24px}header{background:#123d34;color:#fff;padding:56px 0 42px}
+h1,h2{font:normal clamp(31px,5vw,47px)/1.12 Georgia,serif;letter-spacing:-.02em;margin:12px 0 22px}h1{font-size:clamp(43px,8vw,72px)}
+header p{max-width:640px;color:#d4ede4;font-size:19px}small,.tag{font:bold 12px/1.5 system-ui;letter-spacing:.13em;text-transform:uppercase;color:#31735e}header small{color:#c3df87}
+nav{display:flex;flex-wrap:wrap;gap:7px 19px;font-size:14px}a{color:#096450;text-underline-offset:3px}nav a{color:white}
+section{padding:42px 0;border-bottom:1px solid #c7d8cb}h3{margin:26px 0 5px;font-size:20px}p{margin:10px 0 16px}
+.lab,aside{background:white;border:1px solid #d5e0d9;border-radius:12px;padding:22px;margin:20px 0}
+aside{background:#e8efdb;border:0;border-left:4px solid #628744}table{width:100%;border-collapse:collapse;font-size:15px;font-variant-numeric:tabular-nums}th,td{text-align:right;border-bottom:1px solid #dfe6dc;padding:9px 5px}th:first-child,td:first-child{text-align:left}th{font-size:14px}caption{text-align:left;font-weight:bold;margin:18px 0 5px}
+.note,details,.refs{color:#455f58;font-size:15px}details{margin-top:15px}summary{font-weight:bold;cursor:pointer;color:#16604d}code{font-size:.92em;overflow-wrap:anywhere}input{width:100%;accent-color:#196655;cursor:pointer}label,output{font-weight:650}output{color:#096450}label{display:flex;justify-content:space-between;gap:8px}svg{display:block;width:100%;margin:12px 0}.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;font-weight:bold}.legend span:first-child{color:#146756}.legend span:last-child{color:#9e4b23}.refs li{margin:14px 0}
+@media(max-width:580px){body{font-size:16px}main,header>div{padding:0 15px}.lab{padding:12px 9px}td,th{font-size:12px;padding:8px 3px}section{padding:28px 0}}
+@media print{body{background:white;font-size:11pt}header{background:white;color:#153a34;padding:0}header p,header small{color:#153a34}nav,input{display:none}h2,h3{break-after:avoid}.lab,table,aside{break-inside:avoid}section{padding:16px 0}}
+pre { line-height: 125%; }
+td.linenos .normal { color: #666666; background-color: transparent; padding-left: 5px; padding-right: 5px; }
+span.linenos { color: #666666; background-color: transparent; padding-left: 5px; padding-right: 5px; }
+td.linenos .special { color: #000000; background-color: #ffffc0; padding-left: 5px; padding-right: 5px; }
+span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 5px; padding-right: 5px; }
+.highlight .hll { background-color: #ffffcc }
+.highlight { background: #f0f0f0; }
+.highlight .c { color: #60A0B0; font-style: italic } /* Comment */
+.highlight .err { border: 1px solid #F00 } /* Error */
+.highlight .k { color: #007020; font-weight: bold } /* Keyword */
+.highlight .o { color: #666 } /* Operator */
+.highlight .ch { color: #60A0B0; font-style: italic } /* Comment.Hashbang */
+.highlight .cm { color: #60A0B0; font-style: italic } /* Comment.Multiline */
+.highlight .cp { color: #007020 } /* Comment.Preproc */
+.highlight .cpf { color: #60A0B0; font-style: italic } /* Comment.PreprocFile */
+.highlight .c1 { color: #60A0B0; font-style: italic } /* Comment.Single */
+.highlight .cs { color: #60A0B0; background-color: #FFF0F0 } /* Comment.Special */
+.highlight .gd { color: #A00000 } /* Generic.Deleted */
+.highlight .ge { font-style: italic } /* Generic.Emph */
+.highlight .ges { font-weight: bold; font-style: italic } /* Generic.EmphStrong */
+.highlight .gr { color: #F00 } /* Generic.Error */
+.highlight .gh { color: #000080; font-weight: bold } /* Generic.Heading */
+.highlight .gi { color: #00A000 } /* Generic.Inserted */
+.highlight .go { color: #888 } /* Generic.Output */
+.highlight .gp { color: #C65D09; font-weight: bold } /* Generic.Prompt */
+.highlight .gs { font-weight: bold } /* Generic.Strong */
+.highlight .gu { color: #800080; font-weight: bold } /* Generic.Subheading */
+.highlight .gt { color: #04D } /* Generic.Traceback */
+.highlight .kc { color: #007020; font-weight: bold } /* Keyword.Constant */
+.highlight .kd { color: #007020; font-weight: bold } /* Keyword.Declaration */
+.highlight .kn { color: #007020; font-weight: bold } /* Keyword.Namespace */
+.highlight .kp { color: #007020 } /* Keyword.Pseudo */
+.highlight .kr { color: #007020; font-weight: bold } /* Keyword.Reserved */
+.highlight .kt { color: #902000 } /* Keyword.Type */
+.highlight .m { color: #40A070 } /* Literal.Number */
+.highlight .s { color: #4070A0 } /* Literal.String */
+.highlight .na { color: #4070A0 } /* Name.Attribute */
+.highlight .nb { color: #007020 } /* Name.Builtin */
+.highlight .nc { color: #0E84B5; font-weight: bold } /* Name.Class */
+.highlight .no { color: #60ADD5 } /* Name.Constant */
+.highlight .nd { color: #555; font-weight: bold } /* Name.Decorator */
+.highlight .ni { color: #D55537; font-weight: bold } /* Name.Entity */
+.highlight .ne { color: #007020 } /* Name.Exception */
+.highlight .nf { color: #06287E } /* Name.Function */
+.highlight .nl { color: #002070; font-weight: bold } /* Name.Label */
+.highlight .nn { color: #0E84B5; font-weight: bold } /* Name.Namespace */
+.highlight .nt { color: #062873; font-weight: bold } /* Name.Tag */
+.highlight .nv { color: #BB60D5 } /* Name.Variable */
+.highlight .ow { color: #007020; font-weight: bold } /* Operator.Word */
+.highlight .w { color: #BBB } /* Text.Whitespace */
+.highlight .mb { color: #40A070 } /* Literal.Number.Bin */
+.highlight .mf { color: #40A070 } /* Literal.Number.Float */
+.highlight .mh { color: #40A070 } /* Literal.Number.Hex */
+.highlight .mi { color: #40A070 } /* Literal.Number.Integer */
+.highlight .mo { color: #40A070 } /* Literal.Number.Oct */
+.highlight .sa { color: #4070A0 } /* Literal.String.Affix */
+.highlight .sb { color: #4070A0 } /* Literal.String.Backtick */
+.highlight .sc { color: #4070A0 } /* Literal.String.Char */
+.highlight .dl { color: #4070A0 } /* Literal.String.Delimiter */
+.highlight .sd { color: #4070A0; font-style: italic } /* Literal.String.Doc */
+.highlight .s2 { color: #4070A0 } /* Literal.String.Double */
+.highlight .se { color: #4070A0; font-weight: bold } /* Literal.String.Escape */
+.highlight .sh { color: #4070A0 } /* Literal.String.Heredoc */
+.highlight .si { color: #70A0D0; font-style: italic } /* Literal.String.Interpol */
+.highlight .sx { color: #C65D09 } /* Literal.String.Other */
+.highlight .sr { color: #235388 } /* Literal.String.Regex */
+.highlight .s1 { color: #4070A0 } /* Literal.String.Single */
+.highlight .ss { color: #517918 } /* Literal.String.Symbol */
+.highlight .bp { color: #007020 } /* Name.Builtin.Pseudo */
+.highlight .fm { color: #06287E } /* Name.Function.Magic */
+.highlight .vc { color: #BB60D5 } /* Name.Variable.Class */
+.highlight .vg { color: #BB60D5 } /* Name.Variable.Global */
+.highlight .vi { color: #BB60D5 } /* Name.Variable.Instance */
+.highlight .vm { color: #BB60D5 } /* Name.Variable.Magic */
+.highlight .il { color: #40A070 } /* Literal.Number.Integer.Long */
+pre{overflow:auto;font:14px/1.6 monospace;padding:14px;border-radius:8px;margin:6px 0 15px}
+.result{color:#eefbe6;background:#133e36} .highlight,.highlight pre{background:#edf1eb}
+summary{padding:10px 0;color:#11604a} .track{border-top:1px solid #bfcec5;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;text-align:center;padding:18px 0;margin-top:18px;font-size:15px}
+.track>div{border:1px solid #c9dbce;padding:12px;border-radius:10px;background:white}
+.track .common{grid-column:span 2;background:#e5efda;border:0}
+.track .end{background:#155048;color:white}header h1{font-size:clamp(35px,6vw,60px)}
+h2{font-size:clamp(27px,4vw,36px)}header a{color:white}header p{max-width:760px}section{padding:24px 0}
+</style></head>
+<body><header><div><small>Groupe 10 · Architecture notebook</small><h1>Inside the three models</h1>
+<p>Trace the same three station-days through the fitted networks and trees. Each section shows the saved output of a teaching run. Expand the code to inspect the calculation.</p>
+<nav><a href="#map">Architecture</a><a href="#part3">Inputs</a><a href="#part4">Parameters</a><a href="#part5">Layers</a><a href="#part7">Trees</a><a href="#part8">Predictions</a><a href="Groupe_10_architecture.ipynb">Notebook ↗</a></nav></div></header>
+<main><section id="map"><div class="tag">Per station-day · Full configuration</div>
+<div class="track"><div class="common"><b>48 hours × 49 weather features</b><br>Yesterday + today</div>
+<div class="common">↓ &nbsp; Each network learns its own convolution filters<br><b>48 × 128</b></div>
+<div><b>ConvBiGRU · 45%</b><br>Two bidirectional layers<br>48 × 256<br>↓<br>Keep today · 24 × 256</div>
+<div><b>TCN + attention · 30%</b><br>Five blocks and four heads<br>48 × 128<br>↓<br>Keep today · 24 × 128</div>
+<div class="common">58 daily values → 128 context values per network<br>Adjust hourly channels with FiLM and append the context</div>
+<div>24 × 384 → 24 wet fractions<br>Sum + correction → daily estimate</div>
+<div>24 × 256 → 24 wet fractions<br>Sum + correction → daily estimate</div>
+<div class="common"><b>Separate tree input · 472 daily values → LightGBM · 25%</b><br>One duration estimate + two classifiers</div>
+<div class="common end"><b>Blend three durations</b><br>Use separate probabilities to check for 0 or 24 hours</div></div></section><section><p><strong>Question.</strong> How can three models read the same weather differently, and which numbers do they learn?</p>
+<p>Start with the three rainless days from the <a href="Groupe_10_study_guide.html">study guide</a>. Each had 9.5 hours of high humidity. Measured wetness was 9.3, 0 and 13.2 hours. We will trace the models on these days using the actual project code.</p>
+<p><strong>Scope.</strong> This is a small teaching experiment. We fit on four stations over five training years, then inspect three examples from a different station in different years. All are from the project’s training directory. This shows how the architecture works. Accuracy on these examples cannot stand in for the 15-fold evaluation. The notebook includes saved outputs. To rerun it, use a fresh Python kernel with the project dependencies, the INRAE files and the local SYNOP archives, starting at the project root.</p><details><summary>Show Python · Cell 1</summary><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">tempfile</span><span class="o">,</span><span class="w"> </span><span class="nn">sys</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+
+<span class="n">sys</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">insert</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="s2">&quot;groupe_10&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">resolve</span><span class="p">()))</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">model</span><span class="w"> </span><span class="kn">import</span> <span class="n">Model</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pipeline</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">P</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">nn_models</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">NN</span>
+
+<span class="n">torch</span><span class="o">.</span><span class="n">set_num_threads</span><span class="p">(</span><span class="nb">min</span><span class="p">(</span><span class="mi">6</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">get_num_threads</span><span class="p">()))</span>
+<span class="n">base</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="s2">&quot;data/train&quot;</span><span class="p">)</span>
+<span class="n">fit_ids</span> <span class="o">=</span> <span class="p">[</span><span class="s2">&quot;63345002&quot;</span><span class="p">,</span> <span class="s2">&quot;63113002&quot;</span><span class="p">,</span> <span class="s2">&quot;33550003&quot;</span><span class="p">,</span> <span class="s2">&quot;45234009&quot;</span><span class="p">]</span>
+<span class="n">fit_years</span> <span class="o">=</span> <span class="p">[</span><span class="mi">2017</span><span class="p">,</span> <span class="mi">2018</span><span class="p">,</span> <span class="mi">2021</span><span class="p">,</span> <span class="mi">2022</span><span class="p">,</span> <span class="mi">2025</span><span class="p">]</span>
+<span class="n">dates</span> <span class="o">=</span> <span class="p">[</span><span class="s2">&quot;2019-02-06&quot;</span><span class="p">,</span> <span class="s2">&quot;2020-08-21&quot;</span><span class="p">,</span> <span class="s2">&quot;2023-11-18&quot;</span><span class="p">]</span>
+<span class="n">test_id</span> <span class="o">=</span> <span class="s2">&quot;12232002&quot;</span>
+<span class="k">assert</span> <span class="n">test_id</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">fit_ids</span>
+<span class="k">assert</span> <span class="nb">set</span><span class="p">(</span><span class="n">fit_years</span><span class="p">)</span><span class="o">.</span><span class="n">isdisjoint</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">x</span><span class="p">[:</span><span class="mi">4</span><span class="p">])</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">dates</span><span class="p">)</span>
+<span class="n">meta</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">base</span> <span class="o">/</span> <span class="s2">&quot;stations.csv&quot;</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;station_id&quot;</span><span class="p">:</span><span class="nb">str</span><span class="p">})</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">meta</span><span class="p">[</span><span class="n">meta</span><span class="o">.</span><span class="n">station_id</span><span class="o">.</span><span class="n">isin</span><span class="p">(</span><span class="n">fit_ids</span><span class="o">+</span><span class="p">[</span><span class="n">test_id</span><span class="p">])]</span><span class="o">.</span><span class="n">to_string</span><span class="p">(</span><span class="n">index</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result">station_id                     name  altitude  longitude  latitude
+  12232002 SAINT-JEAN-ET-SAINT-PAUL       700    3.09523  43.91937
+  33550003        VILLENAVE-D&#x27;ORNON        25   -0.57649  44.78998
+  45234009                  ORLÉANS       103    1.90936  47.82713
+  63345002  SAINT-GÈNES-CHAMPANELLE       890    3.01944  45.72293
+  63113002         CLERMONT-FERRAND       340    3.14460  45.77684
+</pre></section><section id="part1"><h2>1 · Make two separate datasets</h2>
+<p>Use full station-years because preprocessing estimates humidity bias within each station and year. Hide both daily and hourly wetness in the example inputs, retaining measurements separately for comparison. The raw data remain unchanged.</p><details><summary>Show Python · Cell 2</summary><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">prepare</span><span class="p">(</span><span class="n">folder</span><span class="p">,</span> <span class="n">ids</span><span class="p">,</span> <span class="n">years</span><span class="p">,</span> <span class="n">hide</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+    <span class="n">folder</span><span class="o">.</span><span class="n">mkdir</span><span class="p">()</span>
+    <span class="n">meta</span><span class="p">[</span><span class="n">meta</span><span class="o">.</span><span class="n">station_id</span><span class="o">.</span><span class="n">isin</span><span class="p">(</span><span class="n">ids</span><span class="p">)]</span><span class="o">.</span><span class="n">to_csv</span><span class="p">(</span><span class="n">folder</span><span class="o">/</span><span class="s2">&quot;stations.csv&quot;</span><span class="p">,</span><span class="n">index</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">kind</span><span class="p">,</span> <span class="n">label</span> <span class="ow">in</span> <span class="p">[(</span><span class="s2">&quot;daily&quot;</span><span class="p">,</span><span class="s2">&quot;dh&quot;</span><span class="p">),(</span><span class="s2">&quot;hourly&quot;</span><span class="p">,</span><span class="s2">&quot;h&quot;</span><span class="p">)]:</span>
+        <span class="p">(</span><span class="n">folder</span><span class="o">/</span><span class="n">kind</span><span class="p">)</span><span class="o">.</span><span class="n">mkdir</span><span class="p">()</span>
+        <span class="k">for</span> <span class="n">sid</span> <span class="ow">in</span> <span class="n">ids</span><span class="p">:</span>
+            <span class="n">file</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">kind</span><span class="p">)</span><span class="o">/</span><span class="p">(</span><span class="n">sid</span><span class="o">+</span><span class="s2">&quot;.csv&quot;</span><span class="p">)</span>
+            <span class="n">raw</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">base</span><span class="o">/</span><span class="n">file</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;station_id&quot;</span><span class="p">:</span><span class="nb">str</span><span class="p">})</span>
+            <span class="n">d</span> <span class="o">=</span> <span class="n">raw</span><span class="p">[</span><span class="n">raw</span><span class="o">.</span><span class="n">date_j</span><span class="o">.</span><span class="n">str</span><span class="p">[:</span><span class="mi">4</span><span class="p">]</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span><span class="o">.</span><span class="n">isin</span><span class="p">(</span><span class="n">years</span><span class="p">)]</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">hide</span><span class="p">:</span>
+                <span class="n">d</span><span class="p">[</span><span class="n">label</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
+            <span class="n">d</span><span class="o">.</span><span class="n">to_csv</span><span class="p">(</span><span class="n">folder</span><span class="o">/</span><span class="n">file</span><span class="p">,</span><span class="n">index</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+
+<span class="n">measurements</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">base</span><span class="o">/</span><span class="s2">&quot;daily&quot;</span><span class="o">/</span><span class="p">(</span><span class="n">test_id</span><span class="o">+</span><span class="s2">&quot;.csv&quot;</span><span class="p">))</span><span class="o">.</span><span class="n">set_index</span><span class="p">(</span><span class="s2">&quot;date_j&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="n">dates</span><span class="p">]</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">measurements</span><span class="p">[[</span><span class="s2">&quot;rr&quot;</span><span class="p">,</span><span class="s2">&quot;u9&quot;</span><span class="p">,</span><span class="s2">&quot;dh&quot;</span><span class="p">]])</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result">             rr   u9    dh
+date_j                    
+2019-02-06  0.0  9.5   9.3
+2020-08-21  0.0  9.5   0.0
+2023-11-18  0.0  9.5  13.2
+</pre></section><section id="part2"><h2>2 · Fit the actual pipeline on the teaching subset</h2>
+<p>The production configuration needs at least 5,000 usable neural training rows. Below that, the code switches to a smaller architecture. We check the selected configuration after the fit. Two neural networks train separately. LightGBM fits a duration regressor and two boundary classifiers. CPU execution may take several minutes.</p><details><summary>Show Python · Cell 3</summary><div class="highlight"><pre><span></span><span class="k">with</span> <span class="n">tempfile</span><span class="o">.</span><span class="n">TemporaryDirectory</span><span class="p">()</span> <span class="k">as</span> <span class="n">work</span><span class="p">:</span>
+    <span class="n">train</span><span class="p">,</span> <span class="n">example</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">work</span><span class="p">)</span><span class="o">/</span><span class="s2">&quot;train&quot;</span><span class="p">,</span> <span class="n">Path</span><span class="p">(</span><span class="n">work</span><span class="p">)</span><span class="o">/</span><span class="s2">&quot;example&quot;</span>
+    <span class="n">prepare</span><span class="p">(</span><span class="n">train</span><span class="p">,</span> <span class="n">fit_ids</span><span class="p">,</span> <span class="n">fit_years</span><span class="p">)</span>
+    <span class="n">prepare</span><span class="p">(</span><span class="n">example</span><span class="p">,</span> <span class="p">[</span><span class="n">test_id</span><span class="p">],</span> <span class="p">[</span><span class="nb">int</span><span class="p">(</span><span class="n">d</span><span class="p">[:</span><span class="mi">4</span><span class="p">])</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">dates</span><span class="p">],</span> <span class="n">hide</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">model</span> <span class="o">=</span> <span class="n">Model</span><span class="p">()</span><span class="o">.</span><span class="n">fit</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">train</span><span class="p">),</span> <span class="s2">&quot;external_data&quot;</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="n">model</span><span class="o">.</span><span class="n">has_synop_</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">model</span><span class="o">.</span><span class="n">is_small_data_</span>
+    <span class="n">dy</span><span class="p">,</span> <span class="n">sequence</span><span class="p">,</span> <span class="n">channels</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">_prepare_dataset</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">example</span><span class="p">),</span> <span class="s2">&quot;external_data&quot;</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
+    <span class="n">reference</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">example</span><span class="p">),</span> <span class="s2">&quot;external_data&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">set_index</span><span class="p">(</span><span class="s2">&quot;date&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="n">dates</span><span class="p">,</span><span class="s2">&quot;dh&quot;</span><span class="p">]</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;Full width and SYNOP verified&quot;</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;Hourly, context and tabular feature counts&quot;</span><span class="p">,</span><span class="nb">len</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">seq_channels_</span><span class="p">),</span><span class="nb">len</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">static_cols_</span><span class="p">),</span><span class="nb">len</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">daily_cols_</span><span class="p">))</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result">Full width and SYNOP verified
+Hourly, context and tabular feature counts 49 58 472
+</pre></section><section id="part3"><h2>3 · Inspect the inputs</h2>
+<p>The three examples form a batch of size 3. Rows 0–23 of each sequence describe yesterday, and rows 24–47 describe the target day. Each neural network also takes a daily context vector. “Static” means the vector stays fixed across the hours of one example. It can change on the next day. Tree models take a wider daily row.</p><details><summary>Show Python · Cell 4</summary><div class="highlight"><pre><span></span><span class="n">idx</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">Index</span><span class="p">(</span><span class="n">dy</span><span class="o">.</span><span class="n">date_j</span><span class="p">)</span><span class="o">.</span><span class="n">get_indexer</span><span class="p">(</span><span class="n">dates</span><span class="p">)</span>
+<span class="k">assert</span> <span class="p">(</span><span class="n">idx</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">()</span>
+<span class="n">X</span> <span class="o">=</span> <span class="n">P</span><span class="o">.</span><span class="n">align_seq_tensor</span><span class="p">(</span><span class="n">sequence</span><span class="p">[</span><span class="n">idx</span><span class="p">],</span> <span class="n">channels</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">seq_channels_</span><span class="p">)</span>
+<span class="n">C</span> <span class="o">=</span> <span class="n">dy</span><span class="o">.</span><span class="n">iloc</span><span class="p">[</span><span class="n">idx</span><span class="p">][</span><span class="n">model</span><span class="o">.</span><span class="n">static_cols_</span><span class="p">]</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="n">T</span> <span class="o">=</span> <span class="n">dy</span><span class="o">.</span><span class="n">iloc</span><span class="p">[</span><span class="n">idx</span><span class="p">][</span><span class="n">model</span><span class="o">.</span><span class="n">daily_cols_</span><span class="p">]</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+<span class="k">assert</span> <span class="nb">all</span><span class="p">(</span><span class="s2">&quot;dh&quot;</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cols</span> <span class="ow">and</span> <span class="s2">&quot;h&quot;</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cols</span> <span class="k">for</span> <span class="n">cols</span> <span class="ow">in</span>
+           <span class="p">[</span><span class="n">model</span><span class="o">.</span><span class="n">seq_channels_</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">static_cols_</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">daily_cols_</span><span class="p">])</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;Sequence&quot;</span><span class="p">,</span><span class="n">X</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span><span class="s2">&quot;   Context&quot;</span><span class="p">,</span><span class="n">C</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span><span class="s2">&quot;   Trees&quot;</span><span class="p">,</span><span class="n">T</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;Hourly channels</span><span class="se">\n</span><span class="s2">&quot;</span><span class="p">,</span><span class="s2">&quot;, &quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">seq_channels_</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;</span><span class="se">\n</span><span class="s2">Daily context</span><span class="se">\n</span><span class="s2">&quot;</span><span class="p">,</span><span class="s2">&quot;, &quot;</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">static_cols_</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;</span><span class="se">\n</span><span class="s2">February, first six target hours after feature engineering&quot;</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">(</span><span class="n">X</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="mi">24</span><span class="p">:</span><span class="mi">30</span><span class="p">],</span><span class="n">columns</span><span class="o">=</span><span class="n">model</span><span class="o">.</span><span class="n">seq_channels_</span><span class="p">)[</span>
+    <span class="p">[</span><span class="s2">&quot;t&quot;</span><span class="p">,</span><span class="s2">&quot;u&quot;</span><span class="p">,</span><span class="s2">&quot;rr&quot;</span><span class="p">,</span><span class="s2">&quot;td&quot;</span><span class="p">,</span><span class="s2">&quot;dpd_grass&quot;</span><span class="p">,</span><span class="s2">&quot;wb_std&quot;</span><span class="p">,</span><span class="s2">&quot;pm_dry&quot;</span><span class="p">]]</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result">Sequence (3, 48, 49)    Context (3, 58)    Trees (3, 472)
+Hourly channels
+ t, u, rg, rr, ws, vx, i5, u8, u9, u_ge80, td, dpd_air, dpd_grass, rad_cool, vpd, wbd, vpd_wind, pm_dry, kt_clear, par_rg_ratio, wb_std, wb_sens, wb_cons, dt_1h, du_1h, di5_1h, ddpd_1h, rr_3h, rr_6h, rr_12h, u_mean_3h, dpd_g_min_3h, pm_sum_3h, hr_sin, hr_cos, is_night, syn_logvv, syn_fog2k, syn_nbas, syn_ww_driz, syn_ww_fog, syn_dpd, frz_i5, frz_t, liq_u9, i5_neg, dpd_frost, salt_rh, salt_rh_dry
+
+Daily context
+ doy_sin, doy_cos, i1n, i5n, s1n, etpp, d_kt_clear, d_i1n_minus_tn, d_dpd_i1n, d_tm_minus_s1, d_rr_etpp_diff, u9, um, rr, rg, v, h_wb_std_sum, h_wb_sens_sum, h_wb_cons_sum, h_hrs_dew_or_rain, h_morn_burnoff_hr, h_wb_dryout_hr, h_eve_onset_hr, lag1_rr, lag1_u9, lag1_um, lag1_etpp, lag1_eod_wb, lag1_eod_dpdg, roll3_rr_sum, roll7_rr_sum, roll7_water_bal, roll14_water_bal, tm_anom_7d, um_anom_7d, carryover_wet, is_modern_era, is_trans_era, syn_nt_nbas, syn_nt_logvv_min, syn_nt_fog2k, syn_nt_mist6k, syn_ww_driz, syn_ww_fog, syn_pmer, syn_tend24, syn_dpd_mean, syd_syn_u_diff, syd_syn_dpd_diff, lag1_syn_nt_fog2k, d_frz_i5_hrs, d_liq_u9_sum, d_i5n_neg, d_rr_00_24, d_log_dc20, d_maritime_exp, d_onshore_maritime, d_salt_rh_sum
+
+February, first six target hours after feature engineering
+     t          u   rr     td  dpd_grass  wb_std  pm_dry
+0  3.1  99.706001  0.0  3.058     -0.058     1.0   0.001
+1  3.0  99.706001  0.0  2.958      0.042     1.0   0.001
+2  3.1  99.706001  0.0  3.058     -0.058     1.0   0.001
+3  3.1  99.706001  0.0  3.058     -0.058     1.0   0.002
+4  2.6  98.709000  0.0  2.417     -0.017     1.0   0.006
+5  2.2  99.706001  0.0  2.159     -0.159     1.0   0.001
+</pre></section><section id="part4"><h2>4 · Which numbers actually change during training?</h2>
+<p>The designers specify the number of channels, filter lengths, hidden units, layers and heads. Training estimates the filter coefficients, weight matrices, biases and normalization scales. The standardizers also store statistics from training. Those statistics are separate from neural parameters.</p>
+<p>A single 3-hour filter sees 49 channels across 3 steps and has one bias. Its 148 trainable numbers are reused at every hour. There are 42 such filters, so this branch has 6,216 parameters. The 5-hour and 7-hour branches have 42 and 44 filters. A shortcut adds a projection of the current hour.</p>
+<p>Inspect a tiny slice of one trained filter below. Its three numbers belong to a larger combination of inputs. Their signs alone cannot establish the effect of humidity on the final prediction.</p><details><summary>Show Python · Cell 5</summary><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">count</span><span class="p">(</span><span class="n">module</span><span class="p">):</span>
+    <span class="k">return</span> <span class="nb">sum</span><span class="p">(</span><span class="n">p</span><span class="o">.</span><span class="n">numel</span><span class="p">()</span> <span class="k">for</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">module</span><span class="o">.</span><span class="n">parameters</span><span class="p">()</span> <span class="k">if</span> <span class="n">p</span><span class="o">.</span><span class="n">requires_grad</span><span class="p">)</span>
+
+<span class="n">nets</span> <span class="o">=</span> <span class="p">{</span><span class="n">key</span><span class="p">:</span> <span class="n">obj</span><span class="p">[</span><span class="s2">&quot;model&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">cpu</span><span class="p">()</span><span class="o">.</span><span class="n">eval</span><span class="p">()</span> <span class="k">for</span> <span class="n">key</span><span class="p">,</span><span class="n">obj</span> <span class="ow">in</span> <span class="n">model</span><span class="o">.</span><span class="n">seq_models_</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
+<span class="n">counts</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="n">key</span><span class="p">:{</span><span class="n">name</span><span class="p">:</span><span class="n">count</span><span class="p">(</span><span class="n">child</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span><span class="n">child</span> <span class="ow">in</span> <span class="n">net</span><span class="o">.</span><span class="n">named_children</span><span class="p">()}</span>
+                       <span class="k">for</span> <span class="n">key</span><span class="p">,</span><span class="n">net</span> <span class="ow">in</span> <span class="n">nets</span><span class="o">.</span><span class="n">items</span><span class="p">()})</span><span class="o">.</span><span class="n">fillna</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span>
+<span class="n">counts</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="s2">&quot;Total&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="n">counts</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">to_string</span><span class="p">())</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;Combined&quot;</span><span class="p">,</span><span class="nb">int</span><span class="p">(</span><span class="n">counts</span><span class="o">.</span><span class="n">loc</span><span class="p">[</span><span class="s2">&quot;Total&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">sum</span><span class="p">()))</span>
+<span class="k">for</span> <span class="n">key</span><span class="p">,</span><span class="n">net</span> <span class="ow">in</span> <span class="n">nets</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">key</span><span class="p">,</span><span class="s2">&quot;3-hour filter bank&quot;</span><span class="p">,</span><span class="nb">tuple</span><span class="p">(</span><span class="n">net</span><span class="o">.</span><span class="n">stem</span><span class="o">.</span><span class="n">c3</span><span class="o">.</span><span class="n">weight</span><span class="o">.</span><span class="n">shape</span><span class="p">),</span>
+          <span class="s2">&quot;including biases&quot;</span><span class="p">,</span><span class="n">count</span><span class="p">(</span><span class="n">net</span><span class="o">.</span><span class="n">stem</span><span class="o">.</span><span class="n">c3</span><span class="p">))</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;First filter, humidity channel, previous/current/next step&quot;</span><span class="p">,</span>
+          <span class="n">net</span><span class="o">.</span><span class="n">stem</span><span class="o">.</span><span class="n">c3</span><span class="o">.</span><span class="n">weight</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="n">model</span><span class="o">.</span><span class="n">seq_channels_</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s2">&quot;u&quot;</span><span class="p">)]</span><span class="o">.</span><span class="n">detach</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">5</span><span class="p">))</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result">            conv_bigru  tcn_attn
+stem             38340     38340
+enc             494592    495360
+st_net           24576     24576
+film             66048     33024
+h_head_mod       49665     33281
+tap_mod         108037     67077
+h_head_old       49665     33281
+tap_old         108037     67077
+attn                 0     66048
+anorm                0       256
+Total           938960    858320
+Combined 1797280
+conv_bigru 3-hour filter bank (42, 49, 3) including biases 6216
+First filter, humidity channel, previous/current/next step [-0.07398 -0.08007  0.00357]
+tcn_attn 3-hour filter bank (42, 49, 3) including biases 6216
+First filter, humidity channel, previous/current/next step [ 0.0724  -0.02115  0.0196 ]
+</pre></section><section id="part5"><h2>5 · Trace the two routes through the networks</h2>
+<p><strong>ConvBiGRU</strong> uses two recurrent layers. Each direction has 128 hidden coordinates. Its update and reset gates learn how to preserve or revise past information. Reading both ways is useful when the whole weather record is already available. A 128-wide input and 128-wide state give 3 × 128 × (128 + 128 + 2) weights and biases per direction in layer 1. Layer 2 receives 256 input coordinates. Both layers and directions total 494,592.</p>
+<p><strong>Dilated TCN</strong> applies two 3-tap convolutions in each of five residual blocks at spacings 1, 2, 4, 8 and 16. The theoretical convolutional span of these blocks is 1 + 4 × 31 = 125 positions before accounting for padding and the initial stem. Only 48 real hours are supplied. Four attention heads of width 32 then mix information across the window. An attention score can change from one example to the next. The learned projections that generate scores persist across examples.</p>
+<p><strong>Shared design, independent weights.</strong> Each model keeps only the last 24 time positions. Its context network maps the daily inputs to 128 values. FiLM generates a scale and shift for each temporal channel, reused for 24 hours. Then the network also appends the daily embedding to each hour. The modern hourly head predicts 24 wet fractions. Temporal attention pooling (TAP) computes two weighted summaries over those hours, joins them with the daily embedding and four statistics, and predicts a bounded duration correction plus two boundary scores.</p>
+<p>The hooks below print the actual shapes, including the batch dimension. The old branch also runs in this implementation, but the all-ones era selector gives it zero weight.</p><details><summary>Show Python · Cell 6</summary><div class="highlight"><pre><span></span><span class="n">raw</span> <span class="o">=</span> <span class="p">{}</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">trace</span><span class="p">(</span><span class="n">key</span><span class="p">,</span><span class="n">net</span><span class="p">):</span>
+    <span class="n">x</span><span class="p">,</span><span class="n">c</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">seq_models_</span><span class="p">[</span><span class="n">key</span><span class="p">][</span><span class="s2">&quot;scaler&quot;</span><span class="p">]</span><span class="o">.</span><span class="n">transform</span><span class="p">(</span><span class="n">X</span><span class="p">,</span><span class="n">C</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">hook</span><span class="p">(</span><span class="n">name</span><span class="p">):</span>
+        <span class="k">def</span><span class="w"> </span><span class="nf">show</span><span class="p">(</span><span class="n">module</span><span class="p">,</span><span class="n">inputs</span><span class="p">,</span><span class="n">out</span><span class="p">):</span>
+            <span class="n">first</span> <span class="o">=</span> <span class="n">out</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">out</span><span class="p">,</span><span class="nb">tuple</span><span class="p">)</span> <span class="k">else</span> <span class="n">out</span>
+            <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">name</span><span class="si">:</span><span class="s2">20s</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="nb">str</span><span class="p">(</span><span class="nb">tuple</span><span class="p">(</span><span class="n">inputs</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">))</span><span class="si">:</span><span class="s2">16s</span><span class="si">}</span><span class="s2"> → </span><span class="si">{</span><span class="nb">tuple</span><span class="p">(</span><span class="n">first</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">show</span>
+    <span class="n">names</span> <span class="o">=</span> <span class="p">[</span><span class="s2">&quot;stem&quot;</span><span class="p">,</span><span class="s2">&quot;enc&quot;</span><span class="p">,</span><span class="s2">&quot;attn&quot;</span><span class="p">,</span><span class="s2">&quot;st_net&quot;</span><span class="p">,</span><span class="s2">&quot;film&quot;</span><span class="p">,</span><span class="s2">&quot;h_head_mod&quot;</span><span class="p">,</span>
+             <span class="s2">&quot;tap_mod.attn&quot;</span><span class="p">,</span><span class="s2">&quot;tap_mod.mlp&quot;</span><span class="p">,</span><span class="s2">&quot;tap_mod.res_out&quot;</span><span class="p">]</span>
+    <span class="n">hooks</span> <span class="o">=</span> <span class="p">[</span><span class="n">module</span><span class="o">.</span><span class="n">register_forward_hook</span><span class="p">(</span><span class="n">hook</span><span class="p">(</span><span class="n">name</span><span class="p">))</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span><span class="n">module</span> <span class="ow">in</span> <span class="n">net</span><span class="o">.</span><span class="n">named_modules</span><span class="p">()</span>
+             <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span><span class="p">]</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
+            <span class="n">dh</span><span class="p">,</span><span class="n">h</span> <span class="o">=</span> <span class="n">net</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">x</span><span class="p">),</span><span class="n">torch</span><span class="o">.</span><span class="n">from_numpy</span><span class="p">(</span><span class="n">c</span><span class="p">),</span><span class="n">torch</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">X</span><span class="p">)))</span>
+            <span class="n">p0</span><span class="p">,</span><span class="n">p24</span> <span class="o">=</span> <span class="p">[</span><span class="n">v</span><span class="o">.</span><span class="n">sigmoid</span><span class="p">()</span><span class="o">.</span><span class="n">numpy</span><span class="p">()</span> <span class="k">for</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">net</span><span class="o">.</span><span class="n">last_boundary_logits</span><span class="p">]</span>
+            <span class="k">return</span> <span class="n">dh</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">h</span><span class="o">.</span><span class="n">numpy</span><span class="p">(),</span> <span class="n">p0</span><span class="p">,</span> <span class="n">p24</span>
+    <span class="k">finally</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">handle</span> <span class="ow">in</span> <span class="n">hooks</span><span class="p">:</span>
+            <span class="n">handle</span><span class="o">.</span><span class="n">remove</span><span class="p">()</span>
+
+<span class="k">for</span> <span class="n">key</span><span class="p">,</span><span class="n">net</span> <span class="ow">in</span> <span class="n">nets</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;</span><span class="se">\n</span><span class="s2">&quot;</span><span class="o">+</span><span class="n">key</span><span class="p">)</span>
+    <span class="n">raw</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">trace</span><span class="p">(</span><span class="n">key</span><span class="p">,</span><span class="n">net</span><span class="p">)</span>
+    <span class="n">duration</span><span class="p">,</span><span class="n">hourly</span><span class="p">,</span><span class="n">p0</span><span class="p">,</span><span class="n">p24</span> <span class="o">=</span> <span class="n">raw</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">&quot;sum of hours&quot;</span><span class="p">:</span><span class="n">hourly</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span><span class="s2">&quot;net correction&quot;</span><span class="p">:</span><span class="n">duration</span><span class="o">-</span><span class="n">hourly</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="mi">1</span><span class="p">),</span>
+                        <span class="s2">&quot;duration&quot;</span><span class="p">:</span><span class="n">duration</span><span class="p">,</span><span class="s2">&quot;P(dry)&quot;</span><span class="p">:</span><span class="n">p0</span><span class="p">,</span><span class="s2">&quot;P(full)&quot;</span><span class="p">:</span><span class="n">p24</span><span class="p">},</span><span class="n">index</span><span class="o">=</span><span class="n">dates</span><span class="p">)</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">))</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result">
+conv_bigru
+stem                 (3, 48, 49)      → (3, 48, 128)
+enc                  (3, 48, 128)     → (3, 48, 256)
+st_net               (3, 58)          → (3, 128)
+film                 (3, 128)         → (3, 512)
+h_head_mod           (3, 24, 384)     → (3, 24, 1)
+tap_mod.attn         (3, 24, 257)     → (3, 24, 2)
+tap_mod.mlp          (3, 644)         → (3, 64)
+tap_mod.res_out      (3, 64)          → (3, 1)
+            sum of hours  net correction  duration  P(dry)  P(full)
+2019-02-06         9.978           0.894    10.872   0.015    0.270
+2020-08-21         1.222          -0.333     0.890   0.126    0.002
+2023-11-18         8.309           0.362     8.671   0.022    0.018
+
+tcn_attn
+stem                 (3, 48, 49)      → (3, 48, 128)
+enc                  (3, 48, 128)     → (3, 48, 128)
+attn                 (3, 48, 128)     → (3, 48, 128)
+st_net               (3, 58)          → (3, 128)
+film                 (3, 128)         → (3, 256)
+h_head_mod           (3, 24, 256)     → (3, 24, 1)
+tap_mod.attn         (3, 24, 129)     → (3, 24, 2)
+tap_mod.mlp          (3, 388)         → (3, 64)
+tap_mod.res_out      (3, 64)          → (3, 1)
+            sum of hours  net correction  duration  P(dry)  P(full)
+2019-02-06        10.614           0.315    10.929   0.020    0.011
+2020-08-21         0.919          -0.919     0.000   0.482    0.003
+2023-11-18         9.561           0.195     9.756   0.025    0.008
+</pre></section><section id="part6"><h2>6 · How do the training targets shape the outputs?</h2>
+<p>During training, daily absolute error teaches the requested total. Binary cross-entropy against the observed hourly fractions teaches timing, with missing hours masked out. Two additional binary losses teach recognition of the endpoints. The code weights the hourly mean by 0.35 × 6 and the sum of endpoint losses by 0.12. All contributions use sample weights. Each network uses AdamW with a cosine learning-rate schedule for 11 epochs, then averages its last four sets of weights.</p>
+<p>The older and modern branches within a network use a common encoder. A row from 2017 trains the old branch, a 2018 row uses an equal mixture, and later rows use the modern branch. This lets the two periods share patterns while allowing different outputs. Below, the observed hourly values are read only for comparison.</p><details><summary>Show Python · Cell 7</summary><div class="highlight"><pre><span></span><span class="n">measured</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="n">base</span><span class="o">/</span><span class="s2">&quot;hourly&quot;</span><span class="o">/</span><span class="p">(</span><span class="n">test_id</span><span class="o">+</span><span class="s2">&quot;.csv&quot;</span><span class="p">))</span>
+<span class="n">feb</span> <span class="o">=</span> <span class="n">measured</span><span class="p">[</span><span class="n">measured</span><span class="o">.</span><span class="n">date_j</span> <span class="o">==</span> <span class="n">dates</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span><span class="o">.</span><span class="n">sort_values</span><span class="p">(</span><span class="s2">&quot;heure&quot;</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">&quot;hour&quot;</span><span class="p">:</span><span class="n">feb</span><span class="o">.</span><span class="n">heure</span><span class="o">.</span><span class="n">values</span><span class="p">,</span><span class="s2">&quot;observed&quot;</span><span class="p">:</span><span class="n">feb</span><span class="o">.</span><span class="n">h</span><span class="o">.</span><span class="n">values</span><span class="p">,</span>
+                    <span class="s2">&quot;BiGRU&quot;</span><span class="p">:</span><span class="n">raw</span><span class="p">[</span><span class="s2">&quot;conv_bigru&quot;</span><span class="p">][</span><span class="mi">1</span><span class="p">][</span><span class="mi">0</span><span class="p">],</span><span class="s2">&quot;TCN&quot;</span><span class="p">:</span><span class="n">raw</span><span class="p">[</span><span class="s2">&quot;tcn_attn&quot;</span><span class="p">][</span><span class="mi">1</span><span class="p">][</span><span class="mi">0</span><span class="p">]})</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">to_string</span><span class="p">(</span><span class="n">index</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result"> hour  observed  BiGRU   TCN
+    1       1.0  0.951 0.957
+    2       1.0  0.952 0.956
+    3       1.0  0.951 0.954
+    4       1.0  0.949 0.953
+    5       1.0  0.946 0.953
+    6       1.0  0.945 0.952
+    7       1.0  0.945 0.954
+    8       1.0  0.943 0.957
+    9       1.0  0.934 0.956
+   10       0.1  0.815 0.914
+   11       0.0  0.226 0.353
+   12       0.0  0.052 0.113
+   13       0.0  0.022 0.044
+   14       0.0  0.015 0.028
+   15       0.0  0.012 0.023
+   16       0.0  0.012 0.024
+   17       0.0  0.014 0.029
+   18       0.0  0.020 0.049
+   19       0.0  0.028 0.065
+   20       0.0  0.037 0.080
+   21       0.0  0.042 0.083
+   22       0.0  0.046 0.076
+   23       0.2  0.053 0.074
+   24       0.0  0.065 0.066
+</pre></section><section id="parto"><div class="lab"><small>6 February 2019 · Wet fraction of each hour</small>
+<p>Explore when the two neural networks think the surface dried.</p>
+<svg id="wetfig" viewBox="0 0 720 248" role="img" aria-label="Hourly measurements compared with two predicted wetness profiles"></svg>
+<label for="time">Select hour <output id="hour"></output></label>
+<input id="time" type="range" min="1" max="24" value="10">
+<div id="wetlabels" style="display:flex;gap:14px;flex-wrap:wrap;font-weight:bold"></div></div>
+<script>
+const data=[[1.0, 1.0, 0.951, 0.957], [2.0, 1.0, 0.952, 0.956], [3.0, 1.0, 0.951, 0.954], [4.0, 1.0, 0.949, 0.953], [5.0, 1.0, 0.946, 0.953], [6.0, 1.0, 0.945, 0.952], [7.0, 1.0, 0.945, 0.954], [8.0, 1.0, 0.943, 0.957], [9.0, 1.0, 0.934, 0.956], [10.0, 0.1, 0.815, 0.914], [11.0, 0.0, 0.226, 0.353], [12.0, 0.0, 0.052, 0.113], [13.0, 0.0, 0.022, 0.044], [14.0, 0.0, 0.015, 0.028], [15.0, 0.0, 0.012, 0.023], [16.0, 0.0, 0.012, 0.024], [17.0, 0.0, 0.014, 0.029], [18.0, 0.0, 0.02, 0.049], [19.0, 0.0, 0.028, 0.065], [20.0, 0.0, 0.037, 0.08], [21.0, 0.0, 0.042, 0.083], [22.0, 0.0, 0.046, 0.076], [23.0, 0.2, 0.053, 0.074], [24.0, 0.0, 0.065, 0.066]];
+const cols=["#153a34","#af431c","#375ebe"];
+function showTime(){
+ const i=+document.getElementById("time").value-1;
+ const x=h=>45+h*28,y=v=>210-v*190;
+ let svg="";
+ for(let v of [0,.25,.5,.75,1])svg+='<path d="M40 '+y(v)+'h661" stroke="#d3dfd7"/><text font-size="13" y="'+(5+y(v))+'" x="3">'+v+'</text>';
+ for(let h of [1,4,8,12,16,20,24])svg+='<text x="'+x(h-1)+'" y="235" text-anchor="middle" font-size="15">'+h+'</text>';
+ svg+='<path stroke="#87877b" stroke-dasharray="4,3" d="M'+x(i)+' 8v207"/>';
+ cols.forEach((c,j)=>{
+ svg+='<polyline fill="none" stroke="'+c+'" stroke-width="3" points="'+data.map((r,k)=>x(k)+','+y(r[j+1])).join(' ')+'"/><circle cx="'+x(i)+'" cy="'+y(data[i][j+1])+'" r="5" fill="'+c+'"/>';
+ });
+ document.getElementById("wetfig").innerHTML=svg;
+ document.getElementById("hour").textContent=i+1;
+ document.getElementById("wetlabels").innerHTML=["Measured","ConvBiGRU","TCN"].map((n,j)=>'<span style="color:'+cols[j]+'">'+n+' '+(100*data[i][j+1]).toFixed(1)+'%</span>').join("");
+}
+document.getElementById("time").oninput=showTime;showTime();
+</script><p><strong>Look at hour 10.</strong> The sensor records 0.1 of an hour, about six minutes. Both networks still give that hour more than 0.8. The high estimates around drying time help explain why the February total comes out high.</p></section><section id="part7"><h2>7 · What do trees learn?</h2>
+<p>A tree chooses a feature, a split threshold, a route for missing values and leaf predictions. The ensemble adds trees in stages. The number of trees and the maximum leaves per tree are design settings. Their fitted structure varies with the data. Here is the root rule of the first tree in this small experiment. The additional classifiers learn near-zero and near-full-day probabilities.</p><details><summary>Show Python · Cell 8</summary><div class="highlight"><pre><span></span><span class="n">tree</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">lgb_model_</span>
+<span class="n">zero</span><span class="p">,</span><span class="n">full</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">bnd_p0_model_</span><span class="p">,</span><span class="n">model</span><span class="o">.</span><span class="n">bnd_p24_model_</span>
+<span class="k">assert</span> <span class="n">zero</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">full</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+<span class="k">for</span> <span class="n">name</span><span class="p">,</span><span class="n">est</span> <span class="ow">in</span> <span class="p">[(</span><span class="s2">&quot;duration&quot;</span><span class="p">,</span><span class="n">tree</span><span class="p">),(</span><span class="s2">&quot;dry&quot;</span><span class="p">,</span><span class="n">zero</span><span class="p">),(</span><span class="s2">&quot;full&quot;</span><span class="p">,</span><span class="n">full</span><span class="p">)]:</span>
+    <span class="n">trees</span> <span class="o">=</span> <span class="n">est</span><span class="o">.</span><span class="n">booster_</span><span class="o">.</span><span class="n">dump_model</span><span class="p">()[</span><span class="s2">&quot;tree_info&quot;</span><span class="p">]</span>
+    <span class="n">root</span> <span class="o">=</span> <span class="n">trees</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="s2">&quot;tree_structure&quot;</span><span class="p">]</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">name</span><span class="p">,</span><span class="nb">len</span><span class="p">(</span><span class="n">trees</span><span class="p">),</span><span class="s2">&quot;trees,&quot;</span><span class="p">,</span><span class="nb">sum</span><span class="p">(</span><span class="n">t</span><span class="p">[</span><span class="s2">&quot;num_leaves&quot;</span><span class="p">]</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">trees</span><span class="p">),</span><span class="s2">&quot;leaves&quot;</span><span class="p">)</span>
+    <span class="k">if</span> <span class="s2">&quot;split_feature&quot;</span> <span class="ow">in</span> <span class="n">root</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;First root&quot;</span><span class="p">,</span><span class="n">model</span><span class="o">.</span><span class="n">daily_cols_</span><span class="p">[</span><span class="n">root</span><span class="p">[</span><span class="s2">&quot;split_feature&quot;</span><span class="p">]],</span><span class="n">root</span><span class="p">[</span><span class="s2">&quot;decision_type&quot;</span><span class="p">],</span>
+              <span class="nb">round</span><span class="p">(</span><span class="n">root</span><span class="p">[</span><span class="s2">&quot;threshold&quot;</span><span class="p">],</span><span class="mi">4</span><span class="p">),</span><span class="s2">&quot;   Missing goes left&quot;</span><span class="p">,</span><span class="n">root</span><span class="p">[</span><span class="s2">&quot;default_left&quot;</span><span class="p">])</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result">duration 1200 trees, 52331 leaves
+First root h_wb_std_mean &lt;= 0.2096    Missing goes left True
+dry 600 trees, 13393 leaves
+First root h_wb_std_max &lt;= 0.0828    Missing goes left True
+full 600 trees, 6706 leaves
+First root h_hrs_dpda_20 &lt;= 20.5    Missing goes left True
+</pre></section><section id="parto"><p><strong>Follow the physics into a tree.</strong> In this run the first duration tree tests whether the daily mean of the standard water film index is at most 0.2096. The team defined the index. The fitting algorithm chose the split. This one split routes a row to a subtree, and all 1,200 trees contribute to the duration.</p></section><section id="part8"><h2>8 · Rebuild the final prediction</h2>
+<p>The duration uses fixed weights 45%, 30% and 25%. Boundary probabilities use different weights. The two networks share half the vote in a 60/40 ratio. LightGBM receives the other half. If the combined dry probability reaches 0.5 the answer becomes 0, otherwise if the full-day probability reaches 0.5 it becomes 24. The final assertion checks against the public prediction method.</p><details><summary>Show Python · Cell 9</summary><div class="highlight"><pre><span></span><span class="n">a</span><span class="p">,</span><span class="n">_</span><span class="p">,</span><span class="n">a0</span><span class="p">,</span><span class="n">a24</span> <span class="o">=</span> <span class="n">raw</span><span class="p">[</span><span class="s2">&quot;conv_bigru&quot;</span><span class="p">]</span>
+<span class="n">b</span><span class="p">,</span><span class="n">_</span><span class="p">,</span><span class="n">b0</span><span class="p">,</span><span class="n">b24</span> <span class="o">=</span> <span class="n">raw</span><span class="p">[</span><span class="s2">&quot;tcn_attn&quot;</span><span class="p">]</span>
+<span class="n">c</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">tree</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="n">T</span><span class="p">),</span><span class="mi">0</span><span class="p">,</span><span class="mi">24</span><span class="p">)</span>
+<span class="n">mix</span> <span class="o">=</span> <span class="mf">.45</span><span class="o">*</span><span class="n">a</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">float</span><span class="p">)</span><span class="o">+</span><span class="mf">.30</span><span class="o">*</span><span class="n">b</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">float</span><span class="p">)</span><span class="o">+</span><span class="mf">.25</span><span class="o">*</span><span class="n">c</span>
+<span class="n">dry</span> <span class="o">=</span> <span class="mf">.30</span><span class="o">*</span><span class="n">a0</span><span class="o">+</span><span class="mf">.20</span><span class="o">*</span><span class="n">b0</span><span class="o">+</span><span class="mf">.50</span><span class="o">*</span><span class="n">zero</span><span class="o">.</span><span class="n">predict_proba</span><span class="p">(</span><span class="n">T</span><span class="p">)[:,</span><span class="mi">1</span><span class="p">]</span>
+<span class="n">wet</span> <span class="o">=</span> <span class="mf">.30</span><span class="o">*</span><span class="n">a24</span><span class="o">+</span><span class="mf">.20</span><span class="o">*</span><span class="n">b24</span><span class="o">+</span><span class="mf">.50</span><span class="o">*</span><span class="n">full</span><span class="o">.</span><span class="n">predict_proba</span><span class="p">(</span><span class="n">T</span><span class="p">)[:,</span><span class="mi">1</span><span class="p">]</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">dry</span><span class="o">&gt;=</span><span class="mf">.5</span><span class="p">,</span><span class="mi">0</span><span class="p">,</span><span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">wet</span><span class="o">&gt;=</span><span class="mf">.5</span><span class="p">,</span><span class="mi">24</span><span class="p">,</span><span class="n">mix</span><span class="p">))</span>
+<span class="n">summary</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">({</span><span class="s2">&quot;GRU&quot;</span><span class="p">:</span><span class="n">a</span><span class="p">,</span><span class="s2">&quot;TCN&quot;</span><span class="p">:</span><span class="n">b</span><span class="p">,</span><span class="s2">&quot;Trees&quot;</span><span class="p">:</span><span class="n">c</span><span class="p">,</span><span class="s2">&quot;Blend&quot;</span><span class="p">:</span><span class="n">mix</span><span class="p">,</span>
+                        <span class="s2">&quot;P0&quot;</span><span class="p">:</span><span class="n">dry</span><span class="p">,</span><span class="s2">&quot;P24&quot;</span><span class="p">:</span><span class="n">wet</span><span class="p">,</span><span class="s2">&quot;Final&quot;</span><span class="p">:</span><span class="n">result</span><span class="p">,</span><span class="s2">&quot;Measured&quot;</span><span class="p">:</span><span class="n">measurements</span><span class="o">.</span><span class="n">dh</span><span class="o">.</span><span class="n">values</span><span class="p">},</span><span class="n">index</span><span class="o">=</span><span class="n">dates</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">summary</span><span class="o">.</span><span class="n">round</span><span class="p">(</span><span class="mi">3</span><span class="p">)</span><span class="o">.</span><span class="n">to_string</span><span class="p">())</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;Maximum difference from Model.predict&quot;</span><span class="p">,</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">reference</span><span class="o">.</span><span class="n">values</span><span class="o">-</span><span class="n">result</span><span class="p">)</span><span class="o">.</span><span class="n">max</span><span class="p">())</span>
+<span class="k">if</span> <span class="ow">not</span> <span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">is_available</span><span class="p">():</span>
+    <span class="n">np</span><span class="o">.</span><span class="n">testing</span><span class="o">.</span><span class="n">assert_allclose</span><span class="p">(</span><span class="n">result</span><span class="p">,</span><span class="n">reference</span><span class="o">.</span><span class="n">values</span><span class="p">,</span><span class="n">atol</span><span class="o">=</span><span class="mf">.001</span><span class="p">)</span>
+</pre></div>
+</details><small>Saved output</small><pre class="result">               GRU     TCN   Trees   Blend     P0    P24   Final  Measured
+2019-02-06  10.872  10.929  10.449  10.783  0.035  0.084  10.783       9.3
+2020-08-21   0.890   0.000   0.476   0.519  0.435  0.002   0.519       0.0
+2023-11-18   8.671   9.756   9.601   9.229  0.027  0.008   9.229      13.2
+Maximum difference from Model.predict 2.8610229563241774e-07
+</pre></section><section id="partw"><p><strong>Two useful mistakes.</strong> In August the estimated chance of a dry day was 43.5%, below the 50% cutoff. The blend stayed at 0.52 hours. In November all three estimates were below 10 hours, while the sensor recorded 13.2. A weighted average cannot fix an underestimate shared by every model. These observations refer to this teaching run.</p></section><section id="partT"><h2>Try explaining this yourself</h2>
+<ol>
+<li>Why can a day have zero measured wetness even after nine humid hours? Check the near-ground dew-point gap in the <a href="Groupe_10_study_guide.html">study guide</a>.</li>
+<li>Where does yesterday enter, and why are there only 24 hourly predictions?</li>
+<li>Which values would change if we retrained on different stations? Which settings would stay fixed?</li>
+<li>Which model has access to next-day weather? Inspect the LightGBM features beginning with <code>lead1_</code>. The pipeline estimates wetness from observations and would need changes for live forecasting.</li>
+<li>Why can a less accurate single model help a blend? Compare the errors on these examples, then consult the <a href="Rapport_Technique_Detaille_25pages.pdf">technical report</a> sections 6.2–6.4 for results on the 15 validation folds.</li>
+</ol>
+<p>Source files · <a href="groupe_10/model.py">model.py</a> · <a href="groupe_10/pipeline.py">pipeline.py</a> · <a href="groupe_10/nn_models.py">nn_models.py</a> · <a href="groupe_10/features.py">features.py</a></p></section></main></body></html>
